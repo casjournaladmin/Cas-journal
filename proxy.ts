@@ -8,6 +8,22 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/account/:path*",
+    "/admin/:path*",
+    "/auth/:path*",
+    "/author/:path*",
+    "/editor/:path*",
+    "/login/:path*",
+    "/notifications/:path*",
+    "/submit/:path*",
+    "/unauthorized/:path*",
+    "/workspaces/:path*",
+    "/api/admin/:path*",
+    "/api/author/:path*",
+    "/api/editor/:path*",
+    "/api/notifications/:path*",
+    "/api/requests/:path*",
+    "/:journal(existentia|concrescence|cjmr|izu|polis)/submit",
+    "/:journal(existentia|concrescence|cjmr|izu|polis)/editor/:path*",
   ],
 };

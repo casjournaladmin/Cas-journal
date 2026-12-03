@@ -4,6 +4,7 @@ import Link from "next/link";
 import { publicSubmissionEntryPath } from "@/lib/auth/submission-entry";
 import { activeJournalsConfig, siteConfig } from "@/lib/config/site";
 import { prisma } from "@/lib/db/prisma";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 import {
   CANONICAL_JOURNAL_ORDER,
   getJournalOrderPriority,
@@ -684,7 +685,7 @@ export default async function Home() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={
-                currentIssueArticle?.coverImageUrl ??
+                resolvePublicMediaUrl(currentIssueArticle?.coverImageUrl) ??
                 "/assets/images/scope-library.jpg"
               }
               alt="Grand scholarly research library hall — CASJOURNALS"

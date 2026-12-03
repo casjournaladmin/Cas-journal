@@ -55,11 +55,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.85,
   }));
 
-  // Dynamic published article routes
+  // Dynamic published article routes (strictly scoped to active canonical journals)
   let articleRoutes: MetadataRoute.Sitemap = [];
   try {
     const publishedArticles = await prisma.article.findMany({
-      where: { isPublished: true },
+      where: {
+        isPublished: true,
+        issue: {
+          volume: {
+            journal: {
+              isActive: true,
+              slug: { in: [...CANONICAL_JOURNAL_ORDER] },
+            },
+          },
+        },
+      },
       select: { slug: true, updatedAt: true, publishedAt: true },
     });
 

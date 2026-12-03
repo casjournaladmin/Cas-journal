@@ -19,12 +19,23 @@ function getDatabaseUrl() {
   return databaseUrl;
 }
 
+function getDatabasePoolMax(): number {
+  const raw = process.env.DATABASE_POOL_MAX?.trim();
+  if (raw) {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 50) {
+      return parsed;
+    }
+  }
+  return process.env.NODE_ENV === "production" ? 2 : 5;
+}
+
 function createPrismaClient() {
   const pool =
     globalForPrisma.pgPool ??
     new pg.Pool({
       connectionString: getDatabaseUrl(),
-      max: process.env.NODE_ENV === "production" ? 2 : 5,
+      max: getDatabasePoolMax(),
       idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: 10_000,
     });

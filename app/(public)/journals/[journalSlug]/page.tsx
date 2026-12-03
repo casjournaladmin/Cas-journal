@@ -17,6 +17,11 @@ import {
 import { isJournalActivated } from "@/lib/editorial/journal-activation";
 
 export const revalidate = 3600;
+export const dynamicParams = true;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 const JOURNAL_HERO_MAP: Record<string, string> = {
   existentia: "/assets/images/journal-arts-humanities.jpg",

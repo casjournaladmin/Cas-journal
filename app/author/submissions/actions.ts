@@ -39,7 +39,7 @@ import {
   normalizeKeywords,
   validateUploadFile,
 } from "@/lib/submissions/validation";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 
 function actionError(error: unknown): ActionState {
   if (
@@ -195,11 +195,19 @@ export async function removeSubmissionFileAction(
       storedFileId: file.storedFileId,
       version: numberField(formData, "version"),
     });
-    const supabase = createAdminClient();
-    const { error } = await supabase.storage
-      .from(file.storedFile.bucket)
-      .remove([file.storedFile.objectPath]);
-    if (error) console.error("Draft file cleanup failed", error.message);
+    const storage = getStorageAdapter();
+    try {
+      await storage.remove(file.storedFile.bucket, [
+        file.storedFile.objectPath,
+      ]);
+    } catch (cleanupError) {
+      console.error(
+        "Draft file cleanup failed",
+        cleanupError instanceof Error
+          ? cleanupError.message
+          : String(cleanupError),
+      );
+    }
   } catch (error) {
     return actionError(error);
   }
@@ -221,7 +229,7 @@ export async function deleteDraftAction(
 
   const files = await getDraftFilesForDeletion(user.id, submissionId);
   if (files.length > 0) {
-    const supabase = createAdminClient();
+    const storage = getStorageAdapter();
     const grouped = new Map<string, typeof files>();
     for (const file of files) {
       const bucketFiles = grouped.get(file.storedFile.bucket) ?? [];
@@ -229,10 +237,12 @@ export async function deleteDraftAction(
       grouped.set(file.storedFile.bucket, bucketFiles);
     }
     for (const [bucket, bucketFiles] of grouped.entries()) {
-      const { error } = await supabase.storage
-        .from(bucket)
-        .remove(bucketFiles.map(({ storedFile }) => storedFile.objectPath));
-      if (error) {
+      try {
+        await storage.remove(
+          bucket,
+          bucketFiles.map(({ storedFile }) => storedFile.objectPath),
+        );
+      } catch {
         throw new SubmissionMutationError(
           "Private files could not be cleaned up. The draft was not deleted.",
         );
@@ -341,20 +351,21 @@ export async function submitAuthorCorrectionAction(
     }),
   );
 
-  const supabase = createAdminClient();
+  const storage = getStorageAdapter();
   const uploaded: string[] = [];
 
   try {
     for (const [index, file] of files.entries()) {
       const fileBuffer = Buffer.from(await file.arrayBuffer());
-      const { error } = await supabase.storage
-        .from(bucket)
-        .upload(paths[index], fileBuffer, {
+      try {
+        await storage.upload(bucket, paths[index], fileBuffer, {
           contentType: file.type || "application/octet-stream",
           upsert: false,
         });
-      if (error) {
-        throw new Error(`Upload failed for ${file.name}: ${error.message}`);
+      } catch (uploadError) {
+        throw new Error(
+          `Upload failed for ${file.name}: ${uploadError instanceof Error ? uploadError.message : String(uploadError)}`,
+        );
       }
       uploaded.push(paths[index]);
     }
@@ -395,7 +406,7 @@ export async function submitAuthorCorrectionAction(
     };
   } catch (error) {
     if (uploaded.length > 0) {
-      await supabase.storage.from(bucket).remove(uploaded);
+      await storage.remove(bucket, uploaded).catch(() => undefined);
     }
     return actionError(error);
   }
@@ -460,17 +471,12 @@ export async function requestAuthorSubmissionUploadUrlAction(input: {
     const tempSubmissionId = randomUUID();
     const objectPath = `journal/${journal.id}/submission/${tempSubmissionId}/${randomUUID()}.${ext}`;
 
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(storageBuckets.privateAcademicFiles)
-      .createSignedUploadUrl(objectPath);
-
-    if (error || !data) {
-      return {
-        success: false,
-        error: error?.message || "Failed to create upload authorization.",
-      };
-    }
+    const storage = getStorageAdapter();
+    const data = await storage.createSignedUploadUrl(
+      storageBuckets.privateAcademicFiles,
+      objectPath,
+      { upsert: false, maxSizeBytes },
+    );
 
     return {
       success: true,

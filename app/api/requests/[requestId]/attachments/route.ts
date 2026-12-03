@@ -3,9 +3,9 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/authorization";
 import { isSuperAdmin } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import { createRequestObjectPath, storageBuckets } from "@/lib/storage/paths";
 import { matchesUploadSignature } from "@/lib/submissions/validation";
-import { createAdminClient } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
 
@@ -112,15 +112,18 @@ export async function POST(
     originalFileName: file.name,
   });
   const bucket = storageBuckets.privateAcademicFiles;
-  const supabase = createAdminClient();
-  const { error: uploadError } = await supabase.storage
-    .from(bucket)
-    .upload(objectPath, file, { contentType: file.type, upsert: false });
-  if (uploadError)
+  const storage = getStorageAdapter();
+  try {
+    await storage.upload(bucket, objectPath, file, {
+      contentType: file.type,
+      upsert: false,
+    });
+  } catch {
     return NextResponse.json(
       { error: "The private upload failed. Try again." },
       { status: 502 },
     );
+  }
 
   try {
     await prisma.$transaction(async (transaction) => {
@@ -154,7 +157,7 @@ export async function POST(
       });
     });
   } catch {
-    await supabase.storage.from(bucket).remove([objectPath]);
+    await storage.remove(bucket, [objectPath]).catch(() => undefined);
     return NextResponse.json(
       { error: "This request changed. Refresh and try again." },
       { status: 409 },

@@ -12,8 +12,14 @@ import { getOrcidUrl } from "@/lib/utils/orcid";
 import { getBaseUrl } from "@/lib/config/site";
 
 import { buildGoogleScholarMetadata } from "@/lib/metadata/scholar";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 
 export const revalidate = 86400;
+export const dynamicParams = true;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 type ArticleDetailAuthor = {
   id: string;
@@ -240,11 +246,11 @@ export default async function PublicArticlePage({
             </div>
           ) : null}
 
-          {article.coverImageUrl ? (
+          {resolvePublicMediaUrl(article.coverImageUrl) ? (
             <div className="my-6 flex max-h-[420px] items-center justify-center overflow-hidden rounded-[var(--radius-lg)] bg-black/40 p-4">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={article.coverImageUrl}
+                src={resolvePublicMediaUrl(article.coverImageUrl)!}
                 alt={article.title}
                 className="max-h-[380px] w-auto rounded-md object-contain"
               />

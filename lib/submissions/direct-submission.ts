@@ -16,7 +16,7 @@ import {
   validateDetails,
   validateInitialManuscriptFile,
 } from "@/lib/submissions/validation";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import { normalizeOrcid } from "@/lib/utils/orcid";
 
 export class DirectSubmissionError extends Error {
@@ -193,15 +193,9 @@ export async function createDirectArticleSubmission(input: {
         "Only Word (.docx, .doc) or PDF manuscripts are supported.",
       );
     }
-    const supabase = createAdminClient();
-    const pathParts = objectPath.split("/");
-    const fileName = pathParts.pop() || "";
-    const folder = pathParts.join("/");
-    const { data: listData, error: listError } = await supabase.storage
-      .from(bucket)
-      .list(folder, { search: fileName });
-
-    if (listError || !listData || !listData.some((f) => f.name === fileName)) {
+    const storage = getStorageAdapter();
+    const exists = await storage.exists(bucket, objectPath).catch(() => false);
+    if (!exists) {
       throw new DirectSubmissionError(
         "Uploaded manuscript was not found in storage. Please re-select the file.",
       );
@@ -237,20 +231,18 @@ export async function createDirectArticleSubmission(input: {
     finalMimeType = input.file.type || "application/octet-stream";
     finalSizeBytes = input.file.size;
 
-    const supabase = createAdminClient();
+    const storage = getStorageAdapter();
     const fileArrayBuffer = await input.file.arrayBuffer();
     const fileBuffer = Buffer.from(fileArrayBuffer);
 
-    const { error: uploadError } = await supabase.storage
-      .from(bucket)
-      .upload(finalObjectPath, fileBuffer, {
+    try {
+      await storage.upload(bucket, finalObjectPath, fileBuffer, {
         contentType: finalMimeType,
         upsert: false,
       });
-
-    if (uploadError) {
+    } catch (uploadError) {
       throw new DirectSubmissionError(
-        `Private file upload failed: ${uploadError.message}. Please try again.`,
+        `Private file upload failed: ${uploadError instanceof Error ? uploadError.message : String(uploadError)}. Please try again.`,
       );
     }
   } else {
@@ -357,8 +349,8 @@ export async function createDirectArticleSubmission(input: {
     // Cleanup uploaded storage file if DB write fails on raw file upload
     if (finalObjectPath && input.file) {
       try {
-        const supabase = createAdminClient();
-        await supabase.storage.from(bucket).remove([finalObjectPath]);
+        const storage = getStorageAdapter();
+        await storage.remove(bucket, [finalObjectPath]);
       } catch {
         // Ignore cleanup failure
       }

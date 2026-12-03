@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireJournalWorkspace } from "@/lib/auth/workspace-context";
 import { isSuperAdmin } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 
 export async function GET(
   request: Request,
@@ -121,16 +121,13 @@ export async function GET(
     );
   }
 
-  // 4. Download file from private storage using privileged service client
-  const supabase = createAdminClient();
-  const { data, error } = await supabase.storage
-    .from(file.bucket)
-    .download(file.objectPath);
+  // 4. Download file from private storage via StorageAdapter
+  const storage = getStorageAdapter();
+  const downloaded = await storage.download(file.bucket, file.objectPath);
 
-  if (error || !data) {
+  if (!downloaded) {
     console.error(
-      `[Editor Manuscript Route] Storage download failed for ${file.objectPath}:`,
-      error?.message,
+      `[Editor Manuscript Route] Storage download failed for ${file.objectPath}`,
     );
     return NextResponse.json(
       { error: "Manuscript storage file unavailable." },
@@ -173,12 +170,12 @@ export async function GET(
       ? `inline; filename="${safeFilename}"`
       : `attachment; filename="${safeFilename}"`;
 
-  return new Response(data.stream(), {
+  return new Response(downloaded.stream, {
     status: 200,
     headers: {
       "Content-Type": contentType,
       "Content-Disposition": disposition,
-      "Content-Length": String(data.size),
+      "Content-Length": String(downloaded.sizeBytes),
       "Cache-Control": "private, no-cache, no-store, must-revalidate",
     },
   });

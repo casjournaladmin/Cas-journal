@@ -7,7 +7,7 @@ import {
 } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter, getStorageDriver } from "@/lib/storage/adapter";
 import {
   decisionSubmissionStatus,
   isRevisionDecision,
@@ -1593,10 +1593,13 @@ export async function deleteManuscriptSubmission(input: {
     }
   });
 
-  // 3. Post-commit: Remove binary files from Supabase Storage
-  if (storedFiles.length > 0 && process.env.SUPABASE_SECRET_KEY?.trim()) {
+  // 3. Post-commit: Remove binary files from storage
+  const canCleanupStorage =
+    getStorageDriver() === "local" ||
+    Boolean(process.env.SUPABASE_SECRET_KEY?.trim());
+  if (storedFiles.length > 0 && canCleanupStorage) {
     try {
-      const supabase = createAdminClient();
+      const storage = getStorageAdapter();
       const byBucket = new Map<string, string[]>();
       for (const sf of storedFiles) {
         const paths = byBucket.get(sf.bucket) ?? [];
@@ -1604,11 +1607,12 @@ export async function deleteManuscriptSubmission(input: {
         byBucket.set(sf.bucket, paths);
       }
       for (const [bucket, paths] of byBucket) {
-        const { error } = await supabase.storage.from(bucket).remove(paths);
-        if (error) {
+        try {
+          await storage.remove(bucket, paths);
+        } catch (err) {
           console.error(
             `Storage cleanup failed for bucket ${bucket}:`,
-            error.message,
+            err instanceof Error ? err.message : String(err),
           );
         }
       }

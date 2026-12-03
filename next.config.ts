@@ -19,7 +19,16 @@ const securityHeaders = [
   },
 ];
 
+const publicPageCacheHeaders = [
+  {
+    key: "Cache-Control",
+    value: "public, s-maxage=3600, stale-while-revalidate=86400",
+  },
+];
+
 const nextConfig: NextConfig = {
+  output: "standalone",
+  htmlLimitedBots: /.*/,
   devIndicators: false,
   experimental: {
     serverActions: {
@@ -35,6 +44,23 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/articles/:articleSlug",
+        headers: publicPageCacheHeaders,
+      },
+      {
+        source: "/journals/:path*",
+        headers: publicPageCacheHeaders,
+      },
+      {
+        source: "/:journal(existentia|concrescence|cjmr|izu|polis)",
+        headers: publicPageCacheHeaders,
+      },
+      {
+        source:
+          "/:journal(existentia|concrescence|cjmr|izu|polis)/:subpage(about|editorial-board)",
+        headers: publicPageCacheHeaders,
       },
     ];
   },

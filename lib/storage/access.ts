@@ -1,20 +1,79 @@
 import "server-only";
 
+import { NextResponse } from "next/server";
+
 import {
   requireJournalRole,
-  requireSubmissionOwner,
   requireSubmissionFileAccess,
+  requireSubmissionOwner,
 } from "@/lib/auth/authorization";
 import { prisma } from "@/lib/db/prisma";
+import { getStorageAdapter, getStorageDriver } from "@/lib/storage/adapter";
 import {
   createArticleObjectPath,
   createSubmissionObjectPath,
   storageBuckets,
 } from "@/lib/storage/paths";
-import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 
-export async function createSubmissionFileDownloadUrl(
+const EDITABLE_SUBMISSION_STATUSES = new Set([
+  "DRAFT",
+  "CORRECTION_REQUESTED",
+  "REVISION_REQUESTED",
+]);
+
+/**
+ * Serves a private file after caller has verified authentication & authorization.
+ * - Under STORAGE_DRIVER="supabase": redirects to a short-lived signed URL.
+ * - Under STORAGE_DRIVER="local": streams the file directly from LocalStorageAdapter
+ *   with strict private, no-store cache headers.
+ */
+export async function serveAuthorizedPrivateFile(input: {
+  bucket: string;
+  objectPath: string;
+  expiresInSeconds?: number;
+  originalFileName?: string;
+  mimeType?: string;
+}): Promise<Response> {
+  const storage = getStorageAdapter();
+
+  if (getStorageDriver() === "local") {
+    const downloaded = await storage.download(input.bucket, input.objectPath);
+    if (!downloaded) {
+      return NextResponse.json({ error: "File unavailable." }, { status: 404 });
+    }
+    const safeName = (
+      input.originalFileName ||
+      input.objectPath.split("/").pop() ||
+      "file"
+    ).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const contentType = input.mimeType || downloaded.contentType;
+    const isInline =
+      contentType === "application/pdf" || contentType.startsWith("image/");
+
+    return new Response(downloaded.stream, {
+      status: 200,
+      headers: {
+        "Content-Type": contentType,
+        "Content-Disposition": `${isInline ? "inline" : "attachment"}; filename="${safeName}"`,
+        "Content-Length": String(downloaded.sizeBytes),
+        "Cache-Control": "private, no-cache, no-store, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
+  const signedUrl = await storage.createSignedUrl(
+    input.bucket,
+    input.objectPath,
+    input.expiresInSeconds ?? 60,
+  );
+  if (!signedUrl) {
+    return NextResponse.json({ error: "File unavailable." }, { status: 404 });
+  }
+  return NextResponse.redirect(signedUrl);
+}
+
+export async function getAuthorizedSubmissionFile(
   submissionFileId: string,
   expectedSubmissionId?: string,
 ) {
@@ -23,7 +82,14 @@ export async function createSubmissionFileDownloadUrl(
     select: {
       submissionId: true,
       type: true,
-      storedFile: { select: { bucket: true, objectPath: true } },
+      storedFile: {
+        select: {
+          bucket: true,
+          objectPath: true,
+          originalFileName: true,
+          mimeType: true,
+        },
+      },
     },
   });
 
@@ -40,32 +106,65 @@ export async function createSubmissionFileDownloadUrl(
     submissionFile.type,
   );
 
-  const supabase = createAdminClient();
-  const { data, error } = await supabase.storage
-    .from(submissionFile.storedFile.bucket)
-    .createSignedUrl(submissionFile.storedFile.objectPath, 60);
+  return submissionFile.storedFile;
+}
 
-  if (error) throw error;
+export async function createSubmissionFileDownloadUrl(
+  submissionFileId: string,
+  expectedSubmissionId?: string,
+) {
+  const storedFile = await getAuthorizedSubmissionFile(
+    submissionFileId,
+    expectedSubmissionId,
+  );
 
-  return data.signedUrl;
+  const storage = getStorageAdapter();
+  const signedUrl = await storage.createSignedUrl(
+    storedFile.bucket,
+    storedFile.objectPath,
+    60,
+  );
+
+  if (!signedUrl) {
+    throw new Error("Failed to create signed download URL.");
+  }
+
+  return signedUrl;
 }
 
 export async function createSubmissionUploadUrl(input: {
   submissionId: string;
   originalFileName: string;
 }) {
-  const { submission } = await requireSubmissionOwner(input.submissionId);
+  const { user, submission } = await requireSubmissionOwner(input.submissionId);
+  if (!user.isActive) {
+    throw new Error("Inactive users cannot upload submission files.");
+  }
+  const fullSubmission = await prisma.submission.findFirst({
+    where: {
+      id: submission.id,
+      ownerId: user.id,
+    },
+    select: { status: true },
+  });
+  if (
+    !fullSubmission ||
+    !EDITABLE_SUBMISSION_STATUSES.has(fullSubmission.status)
+  ) {
+    throw new Error("This submission is not accepting uploads.");
+  }
+
   const objectPath = createSubmissionObjectPath({
     journalId: submission.journalId,
     submissionId: submission.id,
     originalFileName: input.originalFileName,
   });
-  const supabase = await createClient();
-  const { data, error } = await supabase.storage
-    .from(storageBuckets.privateAcademicFiles)
-    .createSignedUploadUrl(objectPath, { upsert: false });
-
-  if (error) throw error;
+  const storage = getStorageAdapter();
+  const data = await storage.createSignedUploadUrl(
+    storageBuckets.privateAcademicFiles,
+    objectPath,
+    { upsert: false, maxSizeBytes: 35 * 1024 * 1024 },
+  );
 
   return { ...data, bucket: storageBuckets.privateAcademicFiles, objectPath };
 }
@@ -92,12 +191,12 @@ export async function createPublishedArticleUploadUrl(input: {
     articleId: article.id,
     originalFileName: input.originalFileName,
   });
-  const supabase = await createClient();
-  const { data, error } = await supabase.storage
-    .from(storageBuckets.publishedArticleFiles)
-    .createSignedUploadUrl(objectPath, { upsert: false });
-
-  if (error) throw error;
+  const storage = getStorageAdapter();
+  const data = await storage.createSignedUploadUrl(
+    storageBuckets.publishedArticleFiles,
+    objectPath,
+    { upsert: false, maxSizeBytes: 35 * 1024 * 1024 },
+  );
 
   return { ...data, bucket: storageBuckets.publishedArticleFiles, objectPath };
 }

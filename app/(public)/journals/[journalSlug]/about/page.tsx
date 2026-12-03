@@ -12,6 +12,11 @@ import {
 } from "@/lib/editorial/editorial-board-data";
 
 export const revalidate = 86400;
+export const dynamicParams = true;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 const JOURNAL_HERO_MAP: Record<string, string> = {
   existentia: "/assets/images/journal-arts-humanities.jpg",

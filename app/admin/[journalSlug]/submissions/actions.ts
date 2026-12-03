@@ -22,7 +22,7 @@ import {
   RequestMutationError,
 } from "@/lib/requests/mutations";
 import { createArticleObjectPath, storageBuckets } from "@/lib/storage/paths";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import type { ActionState } from "@/lib/submissions/types";
 import {
   requestPublishingUploadUrl,
@@ -191,17 +191,21 @@ export async function correctionAction(
 
   const uploadedPaths: string[] = [];
   const bucket = storageBuckets.privateAcademicFiles;
-  const supabase = createAdminClient();
+  const storage = getStorageAdapter();
 
   try {
     const attachmentsMetadata = [];
     for (const file of files) {
       const objectPath = `editorial/${journal.id}/${submissionId}/corrections/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const { error } = await supabase.storage
-        .from(bucket)
-        .upload(objectPath, bytes, { contentType: file.type, upsert: false });
-      if (error) throw new Error("Correction attachment upload failed.");
+      try {
+        await storage.upload(bucket, objectPath, bytes, {
+          contentType: file.type,
+          upsert: false,
+        });
+      } catch {
+        throw new Error("Correction attachment upload failed.");
+      }
       uploadedPaths.push(objectPath);
       attachmentsMetadata.push({
         bucket,
@@ -224,7 +228,7 @@ export async function correctionAction(
     return { message: "Correction request sent to the author." } as ActionState;
   } catch (error) {
     if (uploadedPaths.length > 0) {
-      await supabase.storage.from(bucket).remove(uploadedPaths);
+      await storage.remove(bucket, uploadedPaths).catch(() => undefined);
     }
     return errorState(error);
   }
@@ -400,7 +404,7 @@ export async function publishArticleAction(
         }
       | undefined = undefined;
 
-    const supabase = createAdminClient();
+    const storage = getStorageAdapter();
 
     // Check for direct-to-storage upload paths
     const directProductionPath = (
@@ -448,10 +452,10 @@ export async function publishArticleAction(
           category: "cover",
         });
         coverObjectPath = directCoverPath;
-        const { data } = supabase.storage
-          .from(storageBuckets.publishedArticleFiles)
-          .getPublicUrl(directCoverPath);
-        coverImageUrl = data.publicUrl;
+        coverImageUrl = storage.getPublicUrl(
+          storageBuckets.publishedArticleFiles,
+          directCoverPath,
+        );
         coverFileData = {
           bucket: storageBuckets.publishedArticleFiles,
           objectPath: directCoverPath,
@@ -492,17 +496,20 @@ export async function publishArticleAction(
           originalFileName: prodFile.name,
         });
 
-        const { error: uploadErr } = await supabase.storage
-          .from(storageBuckets.publishedArticleFiles)
-          .upload(path, bytes, {
-            contentType: prodFile.type || "application/octet-stream",
-            upsert: true,
-            duplex: "half",
-          });
-
-        if (uploadErr) {
+        try {
+          await storage.upload(
+            storageBuckets.publishedArticleFiles,
+            path,
+            bytes,
+            {
+              contentType: prodFile.type || "application/octet-stream",
+              upsert: true,
+              duplex: "half",
+            },
+          );
+        } catch (uploadErr) {
           throw new Error(
-            `Production file upload failed: ${uploadErr.message}`,
+            `Production file upload failed: ${uploadErr instanceof Error ? uploadErr.message : String(uploadErr)}`,
           );
         }
 
@@ -526,20 +533,22 @@ export async function publishArticleAction(
           originalFileName: coverFile.name,
         });
 
-        const { error: coverErr } = await supabase.storage
-          .from(storageBuckets.publishedArticleFiles)
-          .upload(path, bytes, {
-            contentType: coverFile.type || "image/jpeg",
-            upsert: true,
-            duplex: "half",
-          });
-
-        if (!coverErr) {
+        try {
+          await storage.upload(
+            storageBuckets.publishedArticleFiles,
+            path,
+            bytes,
+            {
+              contentType: coverFile.type || "image/jpeg",
+              upsert: true,
+              duplex: "half",
+            },
+          );
           coverObjectPath = path;
-          const { data } = supabase.storage
-            .from(storageBuckets.publishedArticleFiles)
-            .getPublicUrl(path);
-          coverImageUrl = data.publicUrl;
+          coverImageUrl = storage.getPublicUrl(
+            storageBuckets.publishedArticleFiles,
+            path,
+          );
           coverFileData = {
             bucket: storageBuckets.publishedArticleFiles,
             objectPath: path,
@@ -547,6 +556,8 @@ export async function publishArticleAction(
             mimeType: coverFile.type || "image/jpeg",
             sizeBytes: coverFile.size,
           };
+        } catch {
+          // Non-fatal cover image upload failure
         }
       }
     }
@@ -574,17 +585,18 @@ export async function publishArticleAction(
     revalidatePath("/current-issue");
     revalidatePath("/archives");
     revalidatePath("/admin/articles");
+    revalidatePath("/sitemap.xml");
   } catch (error) {
-    const supabase = createAdminClient();
+    const storage = getStorageAdapter();
     if (productionObjectPath) {
-      await supabase.storage
-        .from(storageBuckets.publishedArticleFiles)
-        .remove([productionObjectPath]);
+      await storage
+        .remove(storageBuckets.publishedArticleFiles, [productionObjectPath])
+        .catch(() => undefined);
     }
     if (coverObjectPath) {
-      await supabase.storage
-        .from(storageBuckets.publishedArticleFiles)
-        .remove([coverObjectPath]);
+      await storage
+        .remove(storageBuckets.publishedArticleFiles, [coverObjectPath])
+        .catch(() => undefined);
     }
     return errorState(error);
   }

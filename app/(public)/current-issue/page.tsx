@@ -15,6 +15,7 @@ import {
   resolveCanonicalJournalSlug,
 } from "@/lib/editorial/editorial-board-data";
 import { getJournalActivationMap } from "@/lib/editorial/journal-activation";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 
 export const metadata: Metadata = {
   title: "Current Issues — CAS Journals",
@@ -86,17 +87,18 @@ export default async function CurrentIssuePage({
 
   for (const article of publishedArticles) {
     const issueId = article.issue.id;
+    const resolvedCover = resolvePublicMediaUrl(article.coverImageUrl);
     let group = issueMap.get(issueId);
     if (!group) {
       group = {
         issue: article.issue,
-        coverImageUrl: article.coverImageUrl ?? null,
+        coverImageUrl: resolvedCover,
         articles: [],
       };
       issueMap.set(issueId, group);
       issueGroups.push(group);
-    } else if (!group.coverImageUrl && article.coverImageUrl) {
-      group.coverImageUrl = article.coverImageUrl;
+    } else if (!group.coverImageUrl && resolvedCover) {
+      group.coverImageUrl = resolvedCover;
     }
     group.articles.push(article);
   }

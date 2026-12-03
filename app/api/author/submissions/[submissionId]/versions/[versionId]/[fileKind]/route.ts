@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { requireSubmissionOwner } from "@/lib/auth/authorization";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 
 export async function GET(
   request: Request,
@@ -54,12 +54,10 @@ export async function GET(
     return NextResponse.json({ error: "File unavailable." }, { status: 404 });
   }
 
-  const supabase = createAdminClient();
-  const { data, error } = await supabase.storage
-    .from(file.bucket)
-    .download(file.objectPath);
+  const storage = getStorageAdapter();
+  const downloaded = await storage.download(file.bucket, file.objectPath);
 
-  if (error || !data) {
+  if (!downloaded) {
     return NextResponse.json({ error: "File unavailable." }, { status: 502 });
   }
 
@@ -94,12 +92,12 @@ export async function GET(
       ? `inline; filename="${safeFilename}"`
       : `attachment; filename="${safeFilename}"`;
 
-  return new Response(data.stream(), {
+  return new Response(downloaded.stream, {
     status: 200,
     headers: {
       "Content-Type": contentType,
       "Content-Disposition": disposition,
-      "Content-Length": String(data.size),
+      "Content-Length": String(downloaded.sizeBytes),
       "Cache-Control": "private, no-cache, no-store, must-revalidate",
     },
   });

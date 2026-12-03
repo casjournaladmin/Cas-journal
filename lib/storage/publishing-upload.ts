@@ -3,7 +3,7 @@ import "server-only";
 import { requireApplicationArea } from "@/lib/auth/authorization";
 import { isSuperAdmin, hasJournalRole } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import {
   buildPublishingStoragePath,
   validatePublishingStorageObjectPath,
@@ -54,16 +54,11 @@ export async function requestPublishingUploadUrl(
     originalFileName: input.originalFileName,
   });
 
-  const supabase = createAdminClient();
-  const { data, error } = await supabase.storage
-    .from(bucket)
-    .createSignedUploadUrl(objectPath, { upsert: false });
-
-  if (error || !data) {
-    throw new Error(
-      `Failed to generate upload authorization: ${error?.message || "Storage error"}`,
-    );
-  }
+  const storage = getStorageAdapter();
+  const data = await storage.createSignedUploadUrl(bucket, objectPath, {
+    upsert: false,
+    maxSizeBytes,
+  });
 
   return {
     signedUrl: data.signedUrl,
@@ -75,7 +70,7 @@ export async function requestPublishingUploadUrl(
 }
 
 /**
- * Validates that an object was successfully uploaded to Supabase Storage,
+ * Validates that an object was successfully uploaded to storage,
  * belongs to the expected journal folder, and conforms to security & size boundaries.
  */
 export async function verifyUploadedPublishingObject(input: {
@@ -84,25 +79,17 @@ export async function verifyUploadedPublishingObject(input: {
   expectedJournalSlug: string;
   category: PublishingUploadCategory;
 }): Promise<{ sizeBytes: number; mimeType: string }> {
-  const { folder, fileName } = validatePublishingStorageObjectPath(input);
+  const { fileName } = validatePublishingStorageObjectPath(input);
 
-  const supabase = createAdminClient();
-  const { data: list, error: listError } = await supabase.storage
-    .from(input.bucket)
-    .list(folder, { search: fileName, limit: 10 });
-
-  if (listError) {
-    throw new Error(`Failed to verify upload in storage: ${listError.message}`);
-  }
-
-  const match = list?.find((item) => item.name === fileName);
+  const storage = getStorageAdapter();
+  const match = await storage.stat(input.bucket, input.objectPath);
   if (!match) {
     throw new Error(
       "Uploaded file was not found in storage. Please try uploading again.",
     );
   }
 
-  const size = match.metadata?.size ?? 0;
+  const size = match.sizeBytes ?? 0;
   const { maxSizeBytes } = validatePublishingUploadInput({
     category: input.category,
     originalFileName: fileName,
@@ -120,7 +107,7 @@ export async function verifyUploadedPublishingObject(input: {
   }
 
   const mimeType =
-    match.metadata?.mimetype ||
+    match.mimeType ||
     (input.category === "manuscript" ? "application/pdf" : "image/jpeg");
 
   return {

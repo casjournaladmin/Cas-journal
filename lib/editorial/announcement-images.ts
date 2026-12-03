@@ -1,4 +1,4 @@
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 
 export const ALLOWED_IMAGE_TYPES = new Set([
   "image/jpeg",
@@ -45,33 +45,22 @@ export async function uploadAnnouncementImage(
   }
 
   try {
-    const supabase = createAdminClient();
+    const storage = getStorageAdapter();
     const imgArrayBuffer = await imageFile.arrayBuffer();
     const imgBuffer = Buffer.from(imgArrayBuffer);
     const imgFileName = imageFile.name.replace(/[^a-zA-Z0-9.-]/g, "_");
     const imgPath = `announcements/${Date.now()}_${imgFileName}`;
 
     const mimeType = imageFile.type?.toLowerCase() || "image/jpeg";
-    const { error: uploadError } = await supabase.storage
-      .from("published-articles")
-      .upload(imgPath, imgBuffer, {
-        contentType: mimeType,
-        upsert: true,
-        duplex: "half",
-      });
+    await storage.upload("published-articles", imgPath, imgBuffer, {
+      contentType: mimeType,
+      upsert: true,
+      duplex: "half",
+    });
 
-    if (uploadError) {
-      console.error("Failed to upload announcement image:", uploadError);
-      return {
-        error: `Failed to upload announcement image: ${uploadError.message}`,
-      };
-    }
+    const publicUrl = storage.getPublicUrl("published-articles", imgPath);
 
-    const { data: publicUrlData } = supabase.storage
-      .from("published-articles")
-      .getPublicUrl(imgPath);
-
-    return { url: publicUrlData.publicUrl };
+    return { url: publicUrl };
   } catch (err) {
     console.error("Storage upload exception:", err);
     return {

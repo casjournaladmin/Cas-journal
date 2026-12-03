@@ -2,11 +2,7 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
-import {
-  getSupabaseEnvironment,
-  hasSupabaseEnvironment,
-} from "@/lib/supabase/config";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 
 interface ParsedRange {
   start: number;
@@ -226,128 +222,50 @@ export async function serveArticlePdf(
     }
   }
 
-  // Attempt direct public streaming if bucket is public, falling back to admin download
-  let streamResponse: Response | null = null;
-
-  if (hasSupabaseEnvironment() && fileBucket === "published-articles") {
-    try {
-      const { url: supabaseUrl } = getSupabaseEnvironment();
-      const publicUrl = `${supabaseUrl}/storage/v1/object/public/${fileBucket}/${fileObjectPath}`;
-      const upstreamHeaders: Record<string, string> = {};
-      if (parsedRange) {
-        upstreamHeaders["Range"] =
-          `bytes=${parsedRange.start}-${parsedRange.end}`;
-      }
-
-      const upstreamRes = await fetch(publicUrl, {
-        headers: upstreamHeaders,
-        cache: "no-store",
-      });
-
-      if (upstreamRes.ok) {
-        if (upstreamRes.status === 206) {
-          const contentRange =
-            upstreamRes.headers.get("content-range") ||
-            (parsedRange
-              ? `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize}`
-              : undefined);
-          const contentLength =
-            upstreamRes.headers.get("content-length") ||
-            (parsedRange
-              ? String(parsedRange.end - parsedRange.start + 1)
-              : undefined);
-
-          streamResponse = new Response(upstreamRes.body, {
-            status: 206,
-            headers: {
-              ...commonCacheHeaders,
-              "Content-Type": "application/pdf",
-              "Content-Disposition": `inline; filename="${filename}"`,
-              ...(contentRange ? { "Content-Range": contentRange } : {}),
-              ...(contentLength ? { "Content-Length": contentLength } : {}),
-            },
-          });
-        } else if (parsedRange) {
-          // Upstream returned 200 for a range request: slice the buffer in memory
-          const fullBuffer = await upstreamRes.arrayBuffer();
-          const sliced = fullBuffer.slice(
-            parsedRange.start,
-            parsedRange.end + 1,
-          );
-          streamResponse = new Response(sliced, {
-            status: 206,
-            headers: {
-              ...commonCacheHeaders,
-              "Content-Type": "application/pdf",
-              "Content-Disposition": `inline; filename="${filename}"`,
-              "Content-Range": `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize ?? fullBuffer.byteLength}`,
-              "Content-Length": String(sliced.byteLength),
-            },
-          });
-        } else {
-          // Standard 200 response
-          const contentLength =
-            upstreamRes.headers.get("content-length") ||
-            (totalSize !== null ? String(totalSize) : undefined);
-
-          streamResponse = new Response(upstreamRes.body, {
-            status: 200,
-            headers: {
-              ...commonCacheHeaders,
-              "Content-Type": "application/pdf",
-              "Content-Disposition": `inline; filename="${filename}"`,
-              ...(contentLength ? { "Content-Length": contentLength } : {}),
-            },
-          });
-        }
-      }
-    } catch {
-      // Fallback to admin client below
-    }
-  }
-
-  if (streamResponse) {
-    return streamResponse;
-  }
-
-  // Fallback: Admin SDK download strictly for 'published-articles'
-  // Under no circumstances should private files ever be downloaded here
+  // Stream via configured StorageAdapter (native byte-range streaming for local,
+  // direct public HTTP streaming + admin download fallback for Supabase).
+  // Strict trust boundary: NEVER serve anything outside 'published-articles'.
   if (fileBucket !== "published-articles") {
     return NextResponse.json({ error: "PDF unavailable." }, { status: 404 });
   }
 
   try {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(fileBucket)
-      .download(fileObjectPath);
+    const storage = getStorageAdapter();
+    const result = await storage.openRangeStream(
+      fileBucket,
+      fileObjectPath,
+      parsedRange ?? undefined,
+    );
 
-    if (error || !data) {
+    if (!result) {
       return NextResponse.json({ error: "PDF unavailable." }, { status: 404 });
     }
 
-    if (parsedRange) {
-      const arrayBuffer = await data.arrayBuffer();
-      const sliced = arrayBuffer.slice(parsedRange.start, parsedRange.end + 1);
-      return new Response(sliced, {
-        status: 206,
-        headers: {
-          ...commonCacheHeaders,
-          "Content-Type": "application/pdf",
-          "Content-Disposition": `inline; filename="${filename}"`,
-          "Content-Range": `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize ?? arrayBuffer.byteLength}`,
-          "Content-Length": String(sliced.byteLength),
-        },
-      });
-    }
+    const contentLength =
+      result.contentLength > 0
+        ? String(result.contentLength)
+        : parsedRange
+          ? String(parsedRange.end - parsedRange.start + 1)
+          : totalSize !== null
+            ? String(totalSize)
+            : undefined;
 
-    return new Response(data.stream(), {
-      status: 200,
+    const contentRange =
+      result.status === 206
+        ? result.contentRange ||
+          (parsedRange
+            ? `bytes ${parsedRange.start}-${parsedRange.end}/${result.totalSizeBytes ?? totalSize ?? "*"}`
+            : undefined)
+        : undefined;
+
+    return new Response(result.stream, {
+      status: result.status,
       headers: {
         ...commonCacheHeaders,
         "Content-Type": "application/pdf",
         "Content-Disposition": `inline; filename="${filename}"`,
-        "Content-Length": String(data.size),
+        ...(contentRange ? { "Content-Range": contentRange } : {}),
+        ...(contentLength ? { "Content-Length": contentLength } : {}),
       },
     });
   } catch {

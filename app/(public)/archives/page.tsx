@@ -7,6 +7,7 @@ import { IssueArchiveExplorer } from "@/components/public/issue-archive-explorer
 import { Container } from "@/components/ui/container";
 import { activeJournalsConfig } from "@/lib/config/site";
 import { prisma } from "@/lib/db/prisma";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 import {
   CANONICAL_JOURNAL_ORDER,
   getJournalDbSlugs,
@@ -158,17 +159,18 @@ export default async function ArchivesPage({
   if (!isSearchMode) {
     for (const article of articles) {
       const issueId = article.issue.id;
+      const resolvedCover = resolvePublicMediaUrl(article.coverImageUrl);
       let group = issueMap.get(issueId);
       if (!group) {
         group = {
           issue: article.issue,
-          coverImageUrl: article.coverImageUrl ?? null,
+          coverImageUrl: resolvedCover,
           articles: [],
         };
         issueMap.set(issueId, group);
         issueGroups.push(group);
-      } else if (!group.coverImageUrl && article.coverImageUrl) {
-        group.coverImageUrl = article.coverImageUrl;
+      } else if (!group.coverImageUrl && resolvedCover) {
+        group.coverImageUrl = resolvedCover;
       }
       group.articles.push(article);
     }
@@ -327,14 +329,14 @@ export default async function ArchivesPage({
                   className="rounded-2xl border border-[color:var(--color-border)] bg-[color:var(--color-surface-raised)] p-6 transition hover:border-[color:var(--color-accent)]"
                 >
                   <div className="grid gap-6 md:grid-cols-[160px_1fr]">
-                    {article.coverImageUrl ? (
+                    {resolvePublicMediaUrl(article.coverImageUrl) ? (
                       <Link
                         href={`/articles/${article.slug}`}
                         className="flex h-44 w-full items-center justify-center overflow-hidden rounded-[var(--radius-md)] bg-black/40 p-2 md:w-[160px]"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
-                          src={article.coverImageUrl}
+                          src={resolvePublicMediaUrl(article.coverImageUrl)!}
                           alt={article.title}
                           className="max-h-40 w-auto object-contain transition-transform duration-300 hover:scale-105"
                         />

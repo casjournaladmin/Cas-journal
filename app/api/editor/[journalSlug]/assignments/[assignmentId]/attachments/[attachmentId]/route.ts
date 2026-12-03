@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/authorization";
 import { isSuperAdmin } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { serveAuthorizedPrivateFile } from "@/lib/storage/access";
 
 export async function GET(
   _request: Request,
@@ -51,7 +51,14 @@ export async function GET(
           },
         },
       },
-      storedFile: { select: { bucket: true, objectPath: true } },
+      storedFile: {
+        select: {
+          bucket: true,
+          objectPath: true,
+          originalFileName: true,
+          mimeType: true,
+        },
+      },
     },
   });
 
@@ -75,17 +82,11 @@ export async function GET(
     );
   }
 
-  const supabase = createAdminClient();
-  const { data, error } = await supabase.storage
-    .from(attachment.storedFile.bucket)
-    .createSignedUrl(attachment.storedFile.objectPath, 120);
-
-  if (error || !data?.signedUrl) {
-    return NextResponse.json(
-      { error: "File download unavailable." },
-      { status: 502 },
-    );
-  }
-
-  return NextResponse.redirect(data.signedUrl);
+  return serveAuthorizedPrivateFile({
+    bucket: attachment.storedFile.bucket,
+    objectPath: attachment.storedFile.objectPath,
+    originalFileName: attachment.storedFile.originalFileName,
+    mimeType: attachment.storedFile.mimeType,
+    expiresInSeconds: 120,
+  });
 }

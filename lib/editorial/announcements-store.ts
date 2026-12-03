@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { isSuperAdmin } from "@/lib/auth/permissions";
 import { assertSafeDatabaseForDestructiveOps } from "@/lib/db/guard";
 import { prisma } from "@/lib/db/prisma";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 import {
   getJournalDbSlugs,
   resolveCanonicalJournalSlug,
@@ -49,7 +50,7 @@ function formatAnnouncement(raw: {
     category: raw.category as AnnouncementCategory,
     targetJournal: raw.targetJournal,
     content: raw.content,
-    imageUrl: raw.imageUrl || undefined,
+    imageUrl: resolvePublicMediaUrl(raw.imageUrl) || undefined,
     publishedAt: raw.publishedAt.toISOString(),
     expiresAt: raw.expiresAt ? raw.expiresAt.toISOString() : undefined,
     isActive: raw.isActive,

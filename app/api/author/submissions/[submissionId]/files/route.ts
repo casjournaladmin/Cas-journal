@@ -14,11 +14,11 @@ import {
   validateInitialManuscriptFile,
   validateUploadFile,
 } from "@/lib/submissions/validation";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import {
   createSubmissionObjectPath,
   storageBuckets,
 } from "@/lib/storage/paths";
-import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 
@@ -115,11 +115,13 @@ export async function POST(
     originalFileName: file.name,
   });
   const bucket = storageBuckets.privateAcademicFiles;
-  const supabase = await createClient();
-  const { error: uploadError } = await supabase.storage
-    .from(bucket)
-    .upload(objectPath, file, { contentType: file.type, upsert: false });
-  if (uploadError) {
+  const storage = getStorageAdapter();
+  try {
+    await storage.upload(bucket, objectPath, file, {
+      contentType: file.type,
+      upsert: false,
+    });
+  } catch {
     return NextResponse.json(
       { error: "The private upload failed. Try again." },
       { status: 502 },
@@ -168,7 +170,7 @@ export async function POST(
       });
     });
   } catch (error) {
-    await supabase.storage.from(bucket).remove([objectPath]);
+    await storage.remove(bucket, [objectPath]).catch(() => undefined);
     const message =
       error instanceof Error && error.message === "STALE_DRAFT"
         ? "This draft changed in another window. Refresh before uploading."
@@ -177,10 +179,16 @@ export async function POST(
   }
 
   if (oldObjectPath) {
-    const { error } = await supabase.storage
-      .from(bucket)
-      .remove([oldObjectPath]);
-    if (error) console.error("Replaced file cleanup failed", error.message);
+    try {
+      await storage.remove(bucket, [oldObjectPath]);
+    } catch (cleanupError) {
+      console.error(
+        "Replaced file cleanup failed",
+        cleanupError instanceof Error
+          ? cleanupError.message
+          : String(cleanupError),
+      );
+    }
   }
 
   revalidatePath("/author");

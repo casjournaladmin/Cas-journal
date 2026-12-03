@@ -18,7 +18,7 @@ import {
   reopenIssue,
   publishIssueTOC,
 } from "@/lib/editorial/issue-mutations";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { getStorageAdapter } from "@/lib/storage/adapter";
 import { parsePageRange } from "@/lib/metadata/scholar";
 import {
   requestPublishingUploadUrl,
@@ -226,7 +226,7 @@ export async function createDirectLegacyArticleAction(
       : [{ fullName: user.displayName }];
   }
 
-  const supabase = createAdminClient();
+  const storage = getStorageAdapter();
 
   let pdfPath = "";
   let pdfName = "";
@@ -237,7 +237,7 @@ export async function createDirectLegacyArticleAction(
 
   try {
     if (manuscriptObjectPath) {
-      // 1. Direct-to-storage path: verify object in Supabase Storage
+      // 1. Direct-to-storage path: verify object in storage
       const verified = await verifyUploadedPublishingObject({
         bucket: "published-articles",
         objectPath: manuscriptObjectPath,
@@ -260,10 +260,10 @@ export async function createDirectLegacyArticleAction(
           category: "cover",
         });
         coverImagePath = coverImageObjectPath;
-        const { data: publicUrlData } = supabase.storage
-          .from("published-articles")
-          .getPublicUrl(coverImageObjectPath);
-        coverImageUrl = publicUrlData.publicUrl;
+        coverImageUrl = storage.getPublicUrl(
+          "published-articles",
+          coverImageObjectPath,
+        );
       }
     } else if (manuscriptPdf && manuscriptPdf.size > 0) {
       // 2. Fallback for backwards compatibility with multipart File uploads
@@ -275,17 +275,15 @@ export async function createDirectLegacyArticleAction(
       pdfSize = manuscriptPdf.size;
       pdfMime = manuscriptPdf.type || "application/pdf";
 
-      const { error: pdfUploadError } = await supabase.storage
-        .from("published-articles")
-        .upload(pdfPath, pdfBuffer, {
+      try {
+        await storage.upload("published-articles", pdfPath, pdfBuffer, {
           contentType: pdfMime,
           upsert: true,
           duplex: "half",
         });
-
-      if (pdfUploadError) {
+      } catch (pdfUploadError) {
         return {
-          error: `Failed to upload manuscript PDF: ${pdfUploadError.message}`,
+          error: `Failed to upload manuscript PDF: ${pdfUploadError instanceof Error ? pdfUploadError.message : String(pdfUploadError)}`,
         };
       }
 
@@ -296,20 +294,16 @@ export async function createDirectLegacyArticleAction(
         const imgFileName = coverImageFile.name.replace(/[^a-zA-Z0-9.-]/g, "_");
         const imgPath = `published-covers/${journalSlug}/${Date.now()}_${imgFileName}`;
 
-        const { error: imgError } = await supabase.storage
-          .from("published-articles")
-          .upload(imgPath, imgBuffer, {
+        try {
+          await storage.upload("published-articles", imgPath, imgBuffer, {
             contentType: coverImageFile.type || "image/jpeg",
             upsert: true,
             duplex: "half",
           });
-
-        if (!imgError) {
           coverImagePath = imgPath;
-          const { data: publicUrlData } = supabase.storage
-            .from("published-articles")
-            .getPublicUrl(imgPath);
-          coverImageUrl = publicUrlData.publicUrl;
+          coverImageUrl = storage.getPublicUrl("published-articles", imgPath);
+        } catch {
+          // Non-fatal cover image upload failure
         }
       }
     }
@@ -377,11 +371,16 @@ export async function createDirectLegacyArticleAction(
     if (!isRecoverableConflict) {
       const uploadedPaths = [pdfPath, coverImagePath].filter(Boolean);
       if (uploadedPaths.length > 0) {
-        const { error } = await supabase.storage
-          .from("published-articles")
-          .remove(uploadedPaths);
-        if (error)
-          console.error("Legacy upload cleanup failed:", error.message);
+        try {
+          await storage.remove("published-articles", uploadedPaths);
+        } catch (cleanupErr) {
+          console.error(
+            "Legacy upload cleanup failed:",
+            cleanupErr instanceof Error
+              ? cleanupErr.message
+              : String(cleanupErr),
+          );
+        }
       }
     }
 
@@ -392,6 +391,7 @@ export async function createDirectLegacyArticleAction(
   revalidatePath("/");
   revalidatePath("/current-issue");
   revalidatePath("/archives");
+  revalidatePath("/sitemap.xml");
 
   redirect("/admin/articles?success=published");
 }
@@ -411,6 +411,7 @@ export async function toggleArticlePublicationAction(
   revalidatePath("/");
   revalidatePath("/current-issue");
   revalidatePath("/archives");
+  revalidatePath("/sitemap.xml");
 }
 
 export async function deleteArticleAction(articleId: string) {
@@ -420,6 +421,7 @@ export async function deleteArticleAction(articleId: string) {
   revalidatePath("/");
   revalidatePath("/current-issue");
   revalidatePath("/archives");
+  revalidatePath("/sitemap.xml");
 }
 
 export async function closeIssueAdminAction(issueId: string) {
@@ -630,7 +632,7 @@ export async function updateArticleAction(
     return { error: "At least one author name is required." };
   }
 
-  const supabase = createAdminClient();
+  const storage = getStorageAdapter();
   let pdfPath = "";
   let pdfName = "";
   let pdfSize = 0;
@@ -640,7 +642,7 @@ export async function updateArticleAction(
 
   try {
     if (manuscriptObjectPath) {
-      // 1. Direct-to-storage path: verify object in Supabase Storage
+      // 1. Direct-to-storage path: verify object in storage
       const verified = await verifyUploadedPublishingObject({
         bucket: "published-articles",
         objectPath: manuscriptObjectPath,
@@ -663,10 +665,10 @@ export async function updateArticleAction(
           category: "cover",
         });
         coverImagePath = coverImageObjectPath;
-        const { data: publicUrlData } = supabase.storage
-          .from("published-articles")
-          .getPublicUrl(coverImageObjectPath);
-        coverImageUrl = publicUrlData.publicUrl;
+        coverImageUrl = storage.getPublicUrl(
+          "published-articles",
+          coverImageObjectPath,
+        );
       }
     } else {
       // 2. Fallback for backwards compatibility with multipart File uploads
@@ -679,16 +681,14 @@ export async function updateArticleAction(
         pdfSize = manuscriptPdf.size;
         pdfMime = manuscriptPdf.type || "application/pdf";
 
-        const { error: pdfUploadError } = await supabase.storage
-          .from("published-articles")
-          .upload(pdfPath, pdfBuffer, {
+        try {
+          await storage.upload("published-articles", pdfPath, pdfBuffer, {
             contentType: pdfMime,
             upsert: true,
           });
-
-        if (pdfUploadError) {
+        } catch (pdfUploadError) {
           return {
-            error: `Failed to upload manuscript PDF: ${pdfUploadError.message}`,
+            error: `Failed to upload manuscript PDF: ${pdfUploadError instanceof Error ? pdfUploadError.message : String(pdfUploadError)}`,
           };
         }
       }
@@ -700,19 +700,15 @@ export async function updateArticleAction(
         const imgFileName = coverImageFile.name.replace(/[^a-zA-Z0-9.-]/g, "_");
         const imgPath = `published-covers/${journal.slug}/${Date.now()}_${imgFileName}`;
 
-        const { error: imgError } = await supabase.storage
-          .from("published-articles")
-          .upload(imgPath, imgBuffer, {
+        try {
+          await storage.upload("published-articles", imgPath, imgBuffer, {
             contentType: coverImageFile.type || "image/jpeg",
             upsert: true,
           });
-
-        if (!imgError) {
           coverImagePath = imgPath;
-          const { data: publicUrlData } = supabase.storage
-            .from("published-articles")
-            .getPublicUrl(imgPath);
-          coverImageUrl = publicUrlData.publicUrl;
+          coverImageUrl = storage.getPublicUrl("published-articles", imgPath);
+        } catch {
+          // Non-fatal cover upload failure
         }
       }
     }
@@ -757,10 +753,14 @@ export async function updateArticleAction(
   } catch (err: unknown) {
     const uploadedPaths = [pdfPath, coverImagePath].filter(Boolean);
     if (uploadedPaths.length > 0) {
-      const { error } = await supabase.storage
-        .from("published-articles")
-        .remove(uploadedPaths);
-      if (error) console.error("Update storage cleanup failed:", error.message);
+      try {
+        await storage.remove("published-articles", uploadedPaths);
+      } catch (cleanupErr) {
+        console.error(
+          "Update storage cleanup failed:",
+          cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+        );
+      }
     }
     let message = "Failed to update article. Please try again.";
     if (err instanceof Error) {
@@ -788,6 +788,7 @@ export async function updateArticleAction(
   revalidatePath("/");
   revalidatePath("/current-issue");
   revalidatePath("/archives");
+  revalidatePath("/sitemap.xml");
 
   redirect("/admin/articles?success=updated");
 }

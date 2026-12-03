@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { requireApplicationArea } from "@/lib/auth/authorization";
 import { hasJournalRole, isSuperAdmin } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { resolvePublicMediaUrl } from "@/lib/storage/media-url";
 import { AdminArticleEditForm } from "./form";
 
 export default async function AdminEditArticlePage({
@@ -65,7 +66,7 @@ export default async function AdminEditArticlePage({
     pageEnd: article.pageEnd,
     issueOrder: article.issueOrder,
     publishedAt: article.publishedAt,
-    coverImageUrl: article.coverImageUrl,
+    coverImageUrl: resolvePublicMediaUrl(article.coverImageUrl),
     issue: {
       number: article.issue.number,
       volume: {

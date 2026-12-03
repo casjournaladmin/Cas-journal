@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  getStorageAdapter,
+  getStorageDriver,
+  resolvePublicMediaUrl,
+} from "@/lib/storage/adapter";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ articleSlug: string }> },
 ) {
   const { articleSlug } = await params;
@@ -27,22 +31,37 @@ export async function GET(
 
   if (article.files.length > 0 && article.files[0].storedFile) {
     const file = article.files[0].storedFile;
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(file.bucket)
-      .createSignedUrl(file.objectPath, 3600);
-
-    if (error || !data?.signedUrl) {
+    if (file.bucket !== "published-articles") {
       return NextResponse.json(
         { error: "Cover unavailable." },
         { status: 404 },
       );
     }
-    return NextResponse.redirect(data.signedUrl);
+
+    const storage = getStorageAdapter();
+    if (getStorageDriver() === "local") {
+      const publicUrl = storage.getPublicUrl(file.bucket, file.objectPath);
+      return NextResponse.redirect(new URL(publicUrl, request.url));
+    }
+
+    const signedUrl = await storage.createSignedUrl(
+      file.bucket,
+      file.objectPath,
+      3600,
+    );
+
+    if (!signedUrl) {
+      return NextResponse.json(
+        { error: "Cover unavailable." },
+        { status: 404 },
+      );
+    }
+    return NextResponse.redirect(signedUrl);
   }
 
-  if (article.coverImageUrl) {
-    return NextResponse.redirect(article.coverImageUrl);
+  const resolvedCover = resolvePublicMediaUrl(article.coverImageUrl);
+  if (resolvedCover) {
+    return NextResponse.redirect(new URL(resolvedCover, request.url));
   }
 
   return NextResponse.json(
