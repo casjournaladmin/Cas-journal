@@ -87,6 +87,9 @@ export const auth = betterAuth({
   baseURL,
   secret: resolveAuthSecret(),
   trustedOrigins: resolveTrustedOrigins(baseURL),
+  onAPIError: {
+    errorURL: "/login",
+  },
   database: prismaAdapter(prisma, {
     provider: "postgresql",
   }),

@@ -1,8 +1,10 @@
 -- Better Auth tables & User auth columns (preserves all existing User UUIDs, roles, and FKs)
 
 ALTER TABLE "User"
-  ADD COLUMN IF NOT EXISTS "emailVerified" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "emailVerified" BOOLEAN NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS "image" TEXT;
+
+UPDATE "User" SET "emailVerified" = true WHERE "emailVerified" = false;
 
 CREATE TABLE IF NOT EXISTS "better_auth_session" (
   "id" TEXT NOT NULL,

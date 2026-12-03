@@ -28,6 +28,7 @@ export async function signInWithGoogle(formData: FormData) {
         body: {
           provider: "google",
           callbackURL: getPostLoginCallbackPath(returnTo),
+          errorCallbackURL: loginErrorPath(returnTo, "google-sign-in-failed"),
         },
         headers: await headers(),
       });
