@@ -22,7 +22,7 @@ import {
   signLocalUploadToken,
   verifyLocalUploadToken,
 } from "@/lib/storage/upload-token";
-import { shouldRefreshSupabaseSession } from "@/lib/supabase/proxy";
+import { shouldRefreshAuthSession } from "@/lib/auth/proxy";
 import nextConfig from "@/next.config";
 
 function createTempDir(prefix: string): string {
@@ -453,7 +453,7 @@ test("proxy skips Supabase session refresh on /api/media and public crawlable ro
   ];
   for (const p of skippedPaths) {
     assert.equal(
-      shouldRefreshSupabaseSession(p),
+      shouldRefreshAuthSession(p),
       false,
       `Expected session refresh to be skipped for ${p}`,
     );
@@ -477,7 +477,7 @@ test("proxy skips Supabase session refresh on /api/media and public crawlable ro
   ];
   for (const p of authPaths) {
     assert.equal(
-      shouldRefreshSupabaseSession(p),
+      shouldRefreshAuthSession(p),
       true,
       `Expected session refresh to run for ${p}`,
     );

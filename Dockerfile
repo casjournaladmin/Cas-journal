@@ -20,11 +20,9 @@ COPY . .
 
 # Public build-time defaults (overridden at runtime where dynamic)
 ARG NEXT_PUBLIC_APP_URL=https://casjournals.org
-ARG NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co
-ARG NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=placeholder-publishable-key
+ARG DATABASE_URL=postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder
 ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
-ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL
-ENV NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+ENV DATABASE_URL=$DATABASE_URL
 
 RUN npx prisma generate
 RUN npm run build

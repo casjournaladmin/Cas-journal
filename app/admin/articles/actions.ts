@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { requireApplicationArea } from "@/lib/auth/authorization";
 import { hasJournalRole, isSuperAdmin } from "@/lib/auth/permissions";
@@ -29,6 +28,7 @@ import {
 export type AdminArticleFormState = {
   error?: string;
   success?: string;
+  redirectTo?: string;
 };
 
 function manageableJournalIds(
@@ -393,7 +393,7 @@ export async function createDirectLegacyArticleAction(
   revalidatePath("/archives");
   revalidatePath("/sitemap.xml");
 
-  redirect("/admin/articles?success=published");
+  return { redirectTo: "/admin/articles?success=published" };
 }
 
 export async function toggleArticlePublicationAction(
@@ -790,5 +790,5 @@ export async function updateArticleAction(
   revalidatePath("/archives");
   revalidatePath("/sitemap.xml");
 
-  redirect("/admin/articles?success=updated");
+  return { redirectTo: "/admin/articles?success=updated" };
 }

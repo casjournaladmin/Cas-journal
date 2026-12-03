@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useState } from "react";
 import {
   updateArticleAction,
   requestLegacyPublishingUploadUrlAction,
@@ -52,10 +53,17 @@ export function AdminArticleEditForm({
 }: {
   article: ArticleEditData;
 }) {
+  const router = useRouter();
   const [state, action, pending] = useActionState(
     updateArticleAction,
     initialState,
   );
+
+  useEffect(() => {
+    if (state?.redirectTo) {
+      router.push(state.redirectTo);
+    }
+  }, [router, state?.redirectTo]);
 
   const [manuscriptUploadState, setManuscriptUploadState] = useState({
     isUploading: false,

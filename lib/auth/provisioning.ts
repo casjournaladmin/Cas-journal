@@ -1,7 +1,6 @@
 import "server-only";
 
 import type { Prisma } from "@prisma/client";
-import type { User as SupabaseUser } from "@supabase/supabase-js";
 
 const provisionedUserInclude = {
   globalRoles: true,
@@ -23,10 +22,14 @@ const provisionedUserInclude = {
   },
 } as const;
 
-export type TrustedAuthIdentity = Pick<
-  SupabaseUser,
-  "id" | "email" | "user_metadata"
->;
+export type TrustedAuthIdentity = {
+  id: string;
+  email?: string | null;
+  user_metadata?: {
+    full_name?: string;
+    name?: string;
+  } | null;
+};
 
 export type AuthorProfileInput = {
   id: string;
@@ -46,8 +49,8 @@ export type AuthorProvisioningStore = {
 
 function trustedDisplayName(identity: TrustedAuthIdentity, email: string) {
   const metadataName = [
-    identity.user_metadata.full_name,
-    identity.user_metadata.name,
+    identity.user_metadata?.full_name,
+    identity.user_metadata?.name,
   ].find((value) => typeof value === "string" && value.trim());
   const fallback = email.split("@")[0]?.replace(/[._-]+/g, " ") || "Author";
 

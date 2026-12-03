@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useState } from "react";
 
 import {
   createDirectLegacyArticleAction,
@@ -23,10 +24,17 @@ export function AdminLegacyUploadForm({
 }: {
   journals: JournalOption[];
 }) {
+  const router = useRouter();
   const [state, action, pending] = useActionState(
     createDirectLegacyArticleAction,
     initialState,
   );
+
+  useEffect(() => {
+    if (state?.redirectTo) {
+      router.push(state.redirectTo);
+    }
+  }, [router, state?.redirectTo]);
 
   const [selectedJournalSlug, setSelectedJournalSlug] = useState<string>(
     journals.length === 1 ? journals[0].slug : "",

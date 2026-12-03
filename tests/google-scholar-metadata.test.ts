@@ -232,7 +232,7 @@ async function withTemporaryPublishedArticlesFixture(
   }) => Promise<void>,
 ) {
   const { prisma } = await import("../lib/db/prisma");
-  const { createAdminClient } = await import("../lib/supabase/admin");
+  const { getStorageAdapter } = await import("../lib/storage/adapter");
 
   const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const bucket = "published-articles";
@@ -246,19 +246,12 @@ async function withTemporaryPublishedArticlesFixture(
     "utf8",
   );
 
-  const supabase = createAdminClient();
+  const storage = getStorageAdapter();
   for (const objectPath of objectPaths) {
-    const uploadRes = await supabase.storage
-      .from(bucket)
-      .upload(objectPath, pdfBuffer, {
-        contentType: "application/pdf",
-        upsert: true,
-      });
-    assert.equal(
-      uploadRes.error,
-      null,
-      "Test PDF upload to storage must succeed",
-    );
+    await storage.upload(bucket, objectPath, pdfBuffer, {
+      contentType: "application/pdf",
+      upsert: true,
+    });
   }
 
   const journal = await prisma.journal.create({
@@ -442,7 +435,7 @@ async function withTemporaryPublishedArticlesFixture(
     await prisma.volume.delete({ where: { id: volRecent.id } }).catch(() => {});
     await prisma.volume.delete({ where: { id: volCross.id } }).catch(() => {});
     await prisma.journal.delete({ where: { id: journal.id } }).catch(() => {});
-    await supabase.storage.from(bucket).remove(objectPaths);
+    await storage.remove(bucket, objectPaths);
   }
 }
 

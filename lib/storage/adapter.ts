@@ -14,11 +14,6 @@ import {
 import path from "node:path";
 import { Readable } from "node:stream";
 
-import { createAdminClient } from "@/lib/supabase/admin";
-import {
-  getSupabaseEnvironment,
-  hasSupabaseEnvironment,
-} from "@/lib/supabase/config";
 import {
   encodeObjectPathForUrl,
   extractPublishedArticleObjectPath,
@@ -399,6 +394,24 @@ export class LocalStorageAdapter implements StorageAdapter {
   }
 }
 
+function getSupabaseStorageEnv() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim();
+  if (!url || !secretKey) {
+    throw new Error(
+      "NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY are required for STORAGE_DRIVER=supabase.",
+    );
+  }
+  return { url, secretKey };
+}
+
+function hasSupabaseStorageEnv() {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+    process.env.SUPABASE_SECRET_KEY?.trim(),
+  );
+}
+
 export class SupabaseStorageAdapter implements StorageAdapter {
   readonly driver: StorageDriver = "supabase";
 
@@ -408,17 +421,24 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     body: StorageUploadBody,
     options?: StorageUploadOptions,
   ): Promise<void> {
-    const supabase = createAdminClient();
+    const { url, secretKey } = getSupabaseStorageEnv();
     const payload = await toBuffer(body);
-    const { error } = await supabase.storage
-      .from(bucket)
-      .upload(objectPath, payload, {
-        contentType: options?.contentType || inferMimeTypeFromPath(objectPath),
-        upsert: options?.upsert ?? false,
-        ...(options?.duplex ? { duplex: options.duplex } : {}),
-      });
-    if (error) {
-      throw new Error(error.message);
+    const res = await fetch(
+      `${url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeObjectPathForUrl(objectPath)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+          "Content-Type":
+            options?.contentType || inferMimeTypeFromPath(objectPath),
+          "x-upsert": options?.upsert ? "true" : "false",
+        },
+        body: new Uint8Array(payload),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(await res.text());
     }
   }
 
@@ -426,19 +446,35 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     bucket: string,
     objectPath: string,
   ): Promise<StorageObjectStat | null> {
-    const supabase = createAdminClient();
+    const { url, secretKey } = getSupabaseStorageEnv();
     const parts = objectPath.split("/");
     const fileName = parts.pop() ?? "";
     const folder = parts.join("/");
 
-    const { data, error } = await supabase.storage
-      .from(bucket)
-      .list(folder, { search: fileName, limit: 10 });
-
-    if (error) {
-      throw new Error(error.message);
+    const res = await fetch(
+      `${url}/storage/v1/object/list/${encodeURIComponent(bucket)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prefix: folder,
+          search: fileName,
+          limit: 10,
+        }),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(await res.text());
     }
-
+    const data = (await res.json()) as Array<{
+      name: string;
+      updated_at?: string;
+      metadata?: Record<string, unknown>;
+    }>;
     const match = data?.find((item) => item.name === fileName);
     if (!match) return null;
 
@@ -471,17 +507,32 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     bucket: string,
     objectPath: string,
   ): Promise<StorageDownloadResult | null> {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(bucket)
-      .download(objectPath);
-    if (error || !data) return null;
+    const { url, secretKey } = getSupabaseStorageEnv();
+    const res = await fetch(
+      `${url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${encodeObjectPathForUrl(objectPath)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+        },
+        cache: "no-store",
+      },
+    );
+    if (!res.ok || !res.body) return null;
+    const buffer = await res.arrayBuffer();
+    const contentType =
+      res.headers.get("content-type") || inferMimeTypeFromPath(objectPath);
 
     return {
-      stream: data.stream() as ReadableStream<Uint8Array>,
-      sizeBytes: data.size,
-      contentType: data.type || inferMimeTypeFromPath(objectPath),
-      arrayBuffer: () => data.arrayBuffer(),
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(buffer));
+          controller.close();
+        },
+      }),
+      sizeBytes: buffer.byteLength,
+      contentType,
+      arrayBuffer: async () => buffer,
     };
   }
 
@@ -490,11 +541,10 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     objectPath: string,
     range?: { start: number; end: number },
   ): Promise<StorageRangeStreamResult | null> {
-    // Prefer direct public HTTP streaming for published-articles to preserve upstream Range/206
-    if (bucket === "published-articles" && hasSupabaseEnvironment()) {
+    if (bucket === "published-articles" && hasSupabaseStorageEnv()) {
       try {
-        const { url: supabaseUrl } = getSupabaseEnvironment();
-        const publicUrl = `${supabaseUrl}/storage/v1/object/public/${bucket}/${objectPath}`;
+        const { url: supabaseUrl } = getSupabaseStorageEnv();
+        const publicUrl = `${supabaseUrl}/storage/v1/object/public/${bucket}/${encodeObjectPathForUrl(objectPath)}`;
         const headers: Record<string, string> = {};
         if (range) {
           headers["Range"] = `bytes=${range.start}-${range.end}`;
@@ -559,7 +609,7 @@ export class SupabaseStorageAdapter implements StorageAdapter {
           };
         }
       } catch {
-        // Fall through to admin SDK download
+        // Fall through to authenticated download
       }
     }
 
@@ -598,17 +648,27 @@ export class SupabaseStorageAdapter implements StorageAdapter {
   async remove(bucket: string, objectPaths: string[]): Promise<void> {
     const validPaths = objectPaths.filter(Boolean);
     if (validPaths.length === 0) return;
-    const supabase = createAdminClient();
-    const { error } = await supabase.storage.from(bucket).remove(validPaths);
-    if (error) {
-      throw new Error(error.message);
+    const { url, secretKey } = getSupabaseStorageEnv();
+    const res = await fetch(
+      `${url}/storage/v1/object/${encodeURIComponent(bucket)}`,
+      {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prefixes: validPaths }),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(await res.text());
     }
   }
 
   getPublicUrl(bucket: string, objectPath: string): string {
-    const supabase = createAdminClient();
-    const { data } = supabase.storage.from(bucket).getPublicUrl(objectPath);
-    return data.publicUrl;
+    const { url } = getSupabaseStorageEnv();
+    return `${url}/storage/v1/object/public/${encodeURIComponent(bucket)}/${encodeObjectPathForUrl(objectPath)}`;
   }
 
   async createSignedUrl(
@@ -616,12 +676,25 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     objectPath: string,
     expiresInSeconds = 60,
   ): Promise<string | null> {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(bucket)
-      .createSignedUrl(objectPath, expiresInSeconds);
-    if (error || !data?.signedUrl) return null;
-    return data.signedUrl;
+    const { url, secretKey } = getSupabaseStorageEnv();
+    const res = await fetch(
+      `${url}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPathForUrl(objectPath)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ expiresIn: expiresInSeconds }),
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { signedURL?: string };
+    if (!data?.signedURL) return null;
+    return data.signedURL.startsWith("http")
+      ? data.signedURL
+      : `${url}/storage/v1${data.signedURL}`;
   }
 
   async createSignedUploadUrl(
@@ -629,19 +702,35 @@ export class SupabaseStorageAdapter implements StorageAdapter {
     objectPath: string,
     options?: { upsert?: boolean },
   ): Promise<StorageSignedUploadResult> {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase.storage
-      .from(bucket)
-      .createSignedUploadUrl(objectPath, {
-        upsert: options?.upsert ?? false,
-      });
-    if (error || !data) {
-      throw new Error(error?.message || "Failed to create signed upload URL.");
+    const { url, secretKey } = getSupabaseStorageEnv();
+    const res = await fetch(
+      `${url}/storage/v1/object/upload/sign/${encodeURIComponent(bucket)}/${encodeObjectPathForUrl(objectPath)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          apikey: secretKey,
+          "Content-Type": "application/json",
+          "x-upsert": options?.upsert ? "true" : "false",
+        },
+        body: JSON.stringify({}),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(await res.text());
     }
+    const data = (await res.json()) as { url?: string; token?: string };
+    if (!data?.url) {
+      throw new Error("Failed to create signed upload URL.");
+    }
+    const fullUrl = data.url.startsWith("http")
+      ? data.url
+      : `${url}/storage/v1${data.url}`;
+    const parsed = new URL(fullUrl);
     return {
-      signedUrl: data.signedUrl,
-      token: data.token,
-      path: data.path,
+      signedUrl: fullUrl,
+      token: data.token ?? parsed.searchParams.get("token") ?? "",
+      path: objectPath,
     };
   }
 }

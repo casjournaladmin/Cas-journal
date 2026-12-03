@@ -6,6 +6,7 @@ import type {
   SubmissionFileType,
 } from "@prisma/client";
 import { cache } from "react";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 export { canAccessApplicationArea } from "@/lib/auth/permissions";
@@ -20,10 +21,9 @@ import {
   findActiveEditorAssignment,
   findOwnedSubmission,
 } from "@/lib/auth/access-queries";
+import { auth } from "@/lib/auth/better-auth";
 import { isBreakGlassSuperAdminEmail } from "@/lib/auth/provisioning";
 import { prisma } from "@/lib/db/prisma";
-import { SupabaseConfigurationError } from "@/lib/supabase/config";
-import { createClient } from "@/lib/supabase/server";
 
 export const applicationUserInclude = {
   globalRoles: true,
@@ -69,16 +69,15 @@ export const getCurrentUser = cache(async () => {
   }
 
   try {
-    const supabase = await createClient();
-    const {
-      data: { user: authUser },
-      error,
-    } = await supabase.auth.getUser();
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
 
-    if (error || !authUser?.id) return null;
+    const authUser = session?.user;
+    if (!authUser?.id) return null;
 
     const userId = authUser.id;
-    const userEmail = authUser.email ?? null;
+    const userEmail = authUser.email?.trim().toLowerCase() ?? null;
 
     let user = await prisma.user.findUnique({
       where: { id: userId },
@@ -87,7 +86,7 @@ export const getCurrentUser = cache(async () => {
 
     if (!user && userEmail) {
       user = await prisma.user.findUnique({
-        where: { email: userEmail.trim().toLowerCase() },
+        where: { email: userEmail },
         include: applicationUserInclude,
       });
     }
@@ -104,10 +103,7 @@ export const getCurrentUser = cache(async () => {
           create: {
             id: userId,
             email: userEmail,
-            displayName:
-              authUser.user_metadata?.full_name ??
-              authUser.user_metadata?.name ??
-              "Super Admin",
+            displayName: authUser.name?.trim() || "Super Admin",
             isActive: true,
           },
         });
@@ -133,7 +129,11 @@ export const getCurrentUser = cache(async () => {
     } else if (!user) {
       const { provisionAuthenticatedUser } =
         await import("@/lib/auth/provisioning");
-      user = await provisionAuthenticatedUser(authUser);
+      user = await provisionAuthenticatedUser({
+        id: userId,
+        email: userEmail,
+        user_metadata: { full_name: authUser.name ?? undefined },
+      });
     }
 
     if (!user) return null;
@@ -142,9 +142,8 @@ export const getCurrentUser = cache(async () => {
       ...user,
       email: userEmail,
     };
-  } catch (error) {
-    if (error instanceof SupabaseConfigurationError) return null;
-    throw error;
+  } catch {
+    return null;
   }
 });
 
