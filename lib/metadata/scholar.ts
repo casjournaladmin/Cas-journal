@@ -123,7 +123,7 @@ export function buildGoogleScholarMetadata(
         .toISOString()
         .split("T")[0]
         .replaceAll("-", "/")
-    : new Date().toISOString().split("T")[0].replaceAll("-", "/");
+    : String(article.issue.volume.year);
 
   // Google Scholar Subdirectory Rule: PDF must be on same host and in same subdirectory as HTML abstract
   const canonicalUrl = `${cleanBaseUrl}/articles/${article.slug}`;
@@ -135,10 +135,16 @@ export function buildGoogleScholarMetadata(
     article.pageEnd,
   );
 
+  const publisher =
+    journalMeta?.institution ||
+    "Centre for African Studies, Imo State University (CAS Journals)";
+
   const otherMeta: Record<string, string | string[]> = {
     citation_title: article.title,
     citation_publication_date: pubDate,
     citation_journal_title: journalName,
+    citation_publisher: publisher,
+    citation_language: "en",
     citation_volume: String(article.issue.volume.number),
     citation_issue: String(article.issue.number),
     citation_pdf_url: pdfUrl,

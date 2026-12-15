@@ -2,8 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { JournalNavigation } from "@/components/journal/journal-navigation";
 import { PublicSearchBar } from "@/components/public-search-bar";
-import { CrawlableArticleDirectory } from "@/components/public/crawlable-article-directory";
-import { IssueArchiveExplorer } from "@/components/public/issue-archive-explorer";
+import { CrawlableIssueDirectory } from "@/components/public/crawlable-issue-directory";
+import {
+  type ArchiveIssueGroup,
+  IssueArchiveExplorer,
+} from "@/components/public/issue-archive-explorer";
 import { Container } from "@/components/ui/container";
 import { activeJournalsConfig } from "@/lib/config/site";
 import { prisma } from "@/lib/db/prisma";
@@ -61,52 +64,87 @@ export default async function ArchivesPage({
   const canonical = journal ? resolveCanonicalJournalSlug(journal) : null;
   const dbSlugs = canonical ? getJournalDbSlugs(canonical) : null;
 
-  const articlesPromise = prisma.article.findMany({
-    where: {
-      isPublished: true,
-      ...(dbSlugs
-        ? { issue: { volume: { journal: { slug: { in: dbSlugs } } } } }
-        : {}),
-      ...(isSearchMode
-        ? {
-            OR: [
-              { title: { contains: trimmedQ, mode: "insensitive" as const } },
-              {
-                abstract: {
-                  contains: trimmedQ,
-                  mode: "insensitive" as const,
+  const articlesPromise = isSearchMode
+    ? prisma.article.findMany({
+        where: {
+          isPublished: true,
+          ...(dbSlugs
+            ? { issue: { volume: { journal: { slug: { in: dbSlugs } } } } }
+            : {}),
+          OR: [
+            { title: { contains: trimmedQ, mode: "insensitive" as const } },
+            {
+              abstract: {
+                contains: trimmedQ,
+                mode: "insensitive" as const,
+              },
+            },
+            { doi: { contains: trimmedQ, mode: "insensitive" as const } },
+            {
+              authors: {
+                some: {
+                  fullName: {
+                    contains: trimmedQ,
+                    mode: "insensitive" as const,
+                  },
                 },
               },
-              { doi: { contains: trimmedQ, mode: "insensitive" as const } },
-              {
-                authors: {
-                  some: {
-                    fullName: {
-                      contains: trimmedQ,
-                      mode: "insensitive" as const,
+            },
+          ],
+        },
+        orderBy: [{ publishedAt: "desc" }, { title: "asc" }],
+        include: {
+          issue: {
+            include: {
+              volume: {
+                include: {
+                  journal: {
+                    select: {
+                      name: true,
+                      slug: true,
+                      shortName: true,
+                      department: { select: { name: true } },
                     },
                   },
                 },
               },
-            ],
-          }
-        : {}),
-    },
-    orderBy: isSearchMode
-      ? [{ publishedAt: "desc" }, { title: "asc" }]
-      : [
-          { issue: { volume: { year: "desc" } } },
-          { issue: { volume: { number: "desc" } } },
-          { issue: { number: "desc" } },
-          { issueOrder: "asc" },
-          { pageStart: "asc" },
-          { publishedAt: "desc" },
+            },
+          },
+          authors: { orderBy: { position: "asc" } },
+        },
+      })
+    : Promise.resolve([]);
+
+  const issuesPromise = !isSearchMode
+    ? prisma.issue.findMany({
+        where: {
+          isPublished: true,
+          ...(dbSlugs
+            ? { volume: { journal: { slug: { in: dbSlugs } } } }
+            : {
+                volume: {
+                  journal: {
+                    isActive: true,
+                    slug: { in: [...CANONICAL_JOURNAL_ORDER] },
+                  },
+                },
+              }),
+          articles: { some: { isPublished: true } },
+        },
+        orderBy: [
+          { volume: { year: "desc" } },
+          { volume: { number: "desc" } },
+          { number: "desc" },
         ],
-    include: {
-      issue: {
-        include: {
+        select: {
+          id: true,
+          number: true,
+          isClosed: true,
           volume: {
-            include: {
+            select: {
+              id: true,
+              number: true,
+              year: true,
               journal: {
                 select: {
                   name: true,
@@ -117,14 +155,27 @@ export default async function ArchivesPage({
               },
             },
           },
+          _count: {
+            select: { articles: { where: { isPublished: true } } },
+          },
+          articles: {
+            where: {
+              isPublished: true,
+              coverImageUrl: { not: null },
+            },
+            select: { coverImageUrl: true },
+            orderBy: [{ issueOrder: "asc" }, { publishedAt: "desc" }],
+            take: 1,
+          },
         },
-      },
-      authors: { orderBy: { position: "asc" } },
-    },
-  });
+      })
+    : Promise.resolve([]);
 
-  const allActiveJournals = await allActiveJournalsPromise;
-  const articles = await articlesPromise;
+  const [allActiveJournals, articles, publishedIssues] = await Promise.all([
+    allActiveJournalsPromise,
+    articlesPromise,
+    issuesPromise,
+  ]);
 
   const catalogJournals: CatalogJournalItem[] =
     allActiveJournals.length > 0
@@ -146,35 +197,22 @@ export default async function ArchivesPage({
 
   const activeJournalObj = catalogJournals.find((j) => j.slug === journal);
 
-  type PublishedArticle = (typeof articles)[0];
-  type IssueGroup = {
-    issue: PublishedArticle["issue"];
-    coverImageUrl: string | null;
-    articles: PublishedArticle[];
-  };
+  const issueGroups: ArchiveIssueGroup[] = publishedIssues.map((iss) => ({
+    issue: {
+      id: iss.id,
+      number: iss.number,
+      isClosed: iss.isClosed,
+      volume: iss.volume,
+    },
+    coverImageUrl:
+      resolvePublicMediaUrl(iss.articles[0]?.coverImageUrl) ?? null,
+    articleCount: iss._count.articles,
+    articles: [],
+  }));
 
-  const issueGroups: IssueGroup[] = [];
-  const issueMap = new Map<string, IssueGroup>();
-
-  if (!isSearchMode) {
-    for (const article of articles) {
-      const issueId = article.issue.id;
-      const resolvedCover = resolvePublicMediaUrl(article.coverImageUrl);
-      let group = issueMap.get(issueId);
-      if (!group) {
-        group = {
-          issue: article.issue,
-          coverImageUrl: resolvedCover,
-          articles: [],
-        };
-        issueMap.set(issueId, group);
-        issueGroups.push(group);
-      } else if (!group.coverImageUrl && resolvedCover) {
-        group.coverImageUrl = resolvedCover;
-      }
-      group.articles.push(article);
-    }
-  }
+  const hasResults = isSearchMode
+    ? articles.length > 0
+    : issueGroups.length > 0;
 
   return (
     <div className="space-y-12 pb-24">
@@ -261,7 +299,7 @@ export default async function ArchivesPage({
       {/* Content Section */}
       <section>
         <Container>
-          {articles.length === 0 ? (
+          {!hasResults ? (
             <div className="rounded-2xl border border-dashed border-[color:var(--color-border)] bg-[color:var(--color-surface-raised)] p-12 text-center">
               <span className="inline-block rounded-full bg-sky-500/10 px-3 py-1 font-mono text-xs font-semibold text-[#0284c7]">
                 {isSearchMode
@@ -323,7 +361,7 @@ export default async function ArchivesPage({
                 </Link>
               </div>
 
-              {articles.map((article: PublishedArticle) => (
+              {articles.map((article) => (
                 <article
                   key={article.id}
                   className="rounded-2xl border border-[color:var(--color-border)] bg-[color:var(--color-surface-raised)] p-6 transition hover:border-[color:var(--color-accent)]"
@@ -401,7 +439,7 @@ export default async function ArchivesPage({
           ) : (
             <>
               <IssueArchiveExplorer issueGroups={issueGroups} />
-              <CrawlableArticleDirectory issueGroups={issueGroups} />
+              <CrawlableIssueDirectory issueGroups={issueGroups} />
             </>
           )}
         </Container>

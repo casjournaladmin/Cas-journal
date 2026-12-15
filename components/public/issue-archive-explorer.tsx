@@ -3,44 +3,48 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { TOCDownloadMenu } from "@/components/editorial/toc-download-menu";
+import { resolveCanonicalJournalSlug } from "@/lib/editorial/editorial-board-data";
+
+export type ArchiveIssue = {
+  id: string;
+  number: number;
+  isClosed: boolean;
+  volume: {
+    id?: string;
+    number: number;
+    year: number;
+    journal: {
+      name: string;
+      slug: string;
+      shortName: string | null;
+      department: { name: string } | null;
+    };
+  };
+};
 
 export type ArchiveArticle = {
   id: string;
   title: string;
   slug: string;
-  abstract: string | null;
+  abstract?: string | null;
   doi: string | null;
   pageStart: string | null;
   pageEnd: string | null;
   issueOrder: number | null;
-  coverImageUrl: string | null;
-  publishedAt: Date | string | null;
+  coverImageUrl?: string | null;
+  publishedAt?: Date | string | null;
   authors: Array<{
     id?: string;
     fullName: string;
     position?: number;
   }>;
-  issue: {
-    id: string;
-    number: number;
-    isClosed: boolean;
-    volume: {
-      id?: string;
-      number: number;
-      year: number;
-      journal: {
-        name: string;
-        slug: string;
-        shortName: string | null;
-        department: { name: string } | null;
-      };
-    };
-  };
+  issue?: ArchiveIssue;
 };
 
 export type ArchiveIssueGroup = {
-  issue: ArchiveArticle["issue"];
+  issue: ArchiveIssue;
   coverImageUrl: string | null;
+  articleCount?: number;
   articles: ArchiveArticle[];
 };
 
@@ -116,8 +120,56 @@ export function IssueArchiveExplorer({
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {issueGroups.map((group) => {
             const { issue, coverImageUrl, articles } = group;
+            const paperCount = group.articleCount ?? articles.length;
+            const hasInlineToc = articles.length > 0;
             const journal = issue.volume.journal;
+            const canonicalJournalSlug = resolveCanonicalJournalSlug(
+              journal.slug,
+            );
+            const issueHref = `/journals/${canonicalJournalSlug}/issues/${issue.id}`;
             const journalLabel = journal.department?.name ?? journal.name;
+
+            const cardTopContent = (
+              <>
+                {coverImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={coverImageUrl}
+                    alt={`${journal.name} Vol. ${issue.volume.number} Issue ${issue.number}`}
+                    className="max-h-44 w-auto object-contain shadow-lg transition-transform duration-500 group-hover:scale-105"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center justify-center space-y-2 text-center">
+                    <div className="grid size-14 place-items-center rounded-2xl border border-[color:var(--color-accent)]/40 bg-[color:var(--color-surface)] font-serif text-xl font-bold text-[color:var(--color-accent)] shadow-md">
+                      {journal.shortName || "CJ"}
+                    </div>
+                    <p className="font-serif text-sm font-semibold text-[color:var(--color-foreground)]">
+                      {journal.name}
+                    </p>
+                    <span className="font-mono text-[10px] text-[color:var(--color-subtle)] uppercase">
+                      Academic Periodical
+                    </span>
+                  </div>
+                )}
+
+                {/* Top Status Pill */}
+                <div className="absolute top-3 right-3">
+                  {latestIssueIdByJournal.get(journal.slug) === issue.id ? (
+                    <span className="rounded-full border border-emerald-500/40 bg-emerald-950/80 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 backdrop-blur-md">
+                      CURRENT ISSUE
+                    </span>
+                  ) : issue.isClosed ? (
+                    <span className="rounded-full border border-slate-600/40 bg-slate-800/80 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-300 backdrop-blur-md">
+                      ARCHIVED
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-surface-strong)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[color:var(--color-muted)] backdrop-blur-md">
+                      VOL. ARCHIVE
+                    </span>
+                  )}
+                </div>
+              </>
+            );
 
             return (
               <div
@@ -125,48 +177,18 @@ export function IssueArchiveExplorer({
                 className="group relative flex flex-col justify-between overflow-hidden rounded-[var(--radius-xl)] border border-[color:var(--color-border)] bg-[color:var(--color-surface-raised)] shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-[color:var(--color-accent)] hover:shadow-xl hover:shadow-[color:var(--color-accent)]/5"
               >
                 {/* Card Top: Cover / Emblem Visual */}
-                <div
-                  onClick={() => setActiveIssue(group)}
-                  className="relative flex h-52 w-full cursor-pointer items-center justify-center overflow-hidden border-b border-[color:var(--color-border)] bg-gradient-to-br from-[#060c0b] to-[#122420] p-4 select-none"
-                >
-                  {coverImageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={coverImageUrl}
-                      alt={`${journal.name} Vol. ${issue.volume.number} Issue ${issue.number}`}
-                      className="max-h-44 w-auto object-contain shadow-lg transition-transform duration-500 group-hover:scale-105"
-                    />
-                  ) : (
-                    <div className="flex flex-col items-center justify-center space-y-2 text-center">
-                      <div className="grid size-14 place-items-center rounded-2xl border border-[color:var(--color-accent)]/40 bg-[color:var(--color-surface)] font-serif text-xl font-bold text-[color:var(--color-accent)] shadow-md">
-                        {journal.shortName || "FJ"}
-                      </div>
-                      <p className="font-serif text-sm font-semibold text-[color:var(--color-foreground)]">
-                        {journal.name}
-                      </p>
-                      <span className="font-mono text-[10px] text-[color:var(--color-subtle)] uppercase">
-                        Academic Periodical
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Top Status Pill */}
-                  <div className="absolute top-3 right-3">
-                    {latestIssueIdByJournal.get(journal.slug) === issue.id ? (
-                      <span className="rounded-full border border-emerald-500/40 bg-emerald-950/80 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 backdrop-blur-md">
-                        CURRENT ISSUE
-                      </span>
-                    ) : issue.isClosed ? (
-                      <span className="rounded-full border border-slate-600/40 bg-slate-800/80 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-300 backdrop-blur-md">
-                        ARCHIVED
-                      </span>
-                    ) : (
-                      <span className="rounded-full border border-[color:var(--color-border)] bg-[color:var(--color-surface-strong)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[color:var(--color-muted)] backdrop-blur-md">
-                        VOL. ARCHIVE
-                      </span>
-                    )}
+                {hasInlineToc ? (
+                  <div
+                    onClick={() => setActiveIssue(group)}
+                    className="relative flex h-52 w-full cursor-pointer items-center justify-center overflow-hidden border-b border-[color:var(--color-border)] bg-gradient-to-br from-[#060c0b] to-[#122420] p-4 select-none"
+                  >
+                    {cardTopContent}
                   </div>
-                </div>
+                ) : (
+                  <div className="relative flex h-52 w-full items-center justify-center overflow-hidden border-b border-[color:var(--color-border)] bg-gradient-to-br from-[#060c0b] to-[#122420] p-4 select-none">
+                    {cardTopContent}
+                  </div>
+                )}
 
                 {/* Card Content & Details */}
                 <div className="flex flex-1 flex-col justify-between space-y-4 p-5">
@@ -175,17 +197,25 @@ export function IssueArchiveExplorer({
                       <span>{journalLabel}</span>
                     </div>
 
-                    <h3
-                      onClick={() => setActiveIssue(group)}
-                      className="cursor-pointer font-serif text-lg font-bold text-[color:var(--color-foreground)] transition-colors hover:text-[color:var(--color-accent)]"
-                    >
-                      Vol. {issue.volume.number}, Issue {issue.number} (
-                      {issue.volume.year})
+                    <h3 className="font-serif text-lg font-bold text-[color:var(--color-foreground)]">
+                      {hasInlineToc ? (
+                        <Link
+                          href={issueHref}
+                          className="transition-colors hover:text-[color:var(--color-accent)] hover:underline"
+                        >
+                          Vol. {issue.volume.number}, Issue {issue.number} (
+                          {issue.volume.year})
+                        </Link>
+                      ) : (
+                        <>
+                          Vol. {issue.volume.number}, Issue {issue.number} (
+                          {issue.volume.year})
+                        </>
+                      )}
                     </h3>
 
                     <p className="line-clamp-2 text-xs text-[color:var(--color-muted)]">
-                      {journal.name} — Official Faculty of Social Sciences
-                      publishing edition.
+                      {journal.name} — Official CAS Journals publishing edition.
                     </p>
                   </div>
 
@@ -193,20 +223,31 @@ export function IssueArchiveExplorer({
                   <div className="space-y-3 border-t border-[color:var(--color-border)]/60 pt-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="rounded-md bg-[color:var(--color-surface)] px-2.5 py-1 font-mono text-[11px] font-medium text-[color:var(--color-foreground)]">
-                        {articles.length}{" "}
-                        {articles.length === 1 ? "Paper" : "Papers"}
+                        {paperCount} {paperCount === 1 ? "Paper" : "Papers"}
                       </span>
-                      <TOCDownloadMenu issueId={issue.id} />
+                      {hasInlineToc ? (
+                        <TOCDownloadMenu issueId={issue.id} />
+                      ) : null}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setActiveIssue(group)}
-                      className="button-primary w-full justify-center py-2.5 text-xs font-semibold shadow-md transition hover:scale-[1.01]"
-                    >
-                      <span>Explore Issue & Table of Contents</span>
-                      <span aria-hidden="true">→</span>
-                    </button>
+                    {hasInlineToc ? (
+                      <button
+                        type="button"
+                        onClick={() => setActiveIssue(group)}
+                        className="button-primary w-full justify-center py-2.5 text-xs font-semibold shadow-md transition hover:scale-[1.01]"
+                      >
+                        <span>Explore Issue & Table of Contents</span>
+                        <span aria-hidden="true">→</span>
+                      </button>
+                    ) : (
+                      <Link
+                        href={issueHref}
+                        className="button-primary flex w-full items-center justify-center gap-1.5 py-2.5 text-xs font-semibold shadow-md transition hover:scale-[1.01]"
+                      >
+                        <span>Explore Issue & Table of Contents</span>
+                        <span aria-hidden="true">→</span>
+                      </Link>
+                    )}
                   </div>
                 </div>
               </div>

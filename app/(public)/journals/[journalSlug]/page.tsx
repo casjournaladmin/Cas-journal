@@ -557,7 +557,7 @@ export default async function JournalLandingPage({
                     {vol.issues.map((iss) => (
                       <Link
                         key={iss.id}
-                        href={`/archives?journal=${meta.slug}`}
+                        href={`/journals/${meta.slug}/issues/${iss.id}`}
                         className="flex items-center justify-between rounded-[var(--radius-sm)] bg-[color:var(--color-surface)] p-2.5 text-xs transition hover:bg-[color:var(--color-surface-strong)] hover:text-[color:var(--color-accent)]"
                       >
                         <span className="font-medium text-[color:var(--color-foreground)]">

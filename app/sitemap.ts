@@ -2,7 +2,10 @@ import type { MetadataRoute } from "next";
 import { prisma } from "@/lib/db/prisma";
 import { getBaseUrl } from "@/lib/config/site";
 import { CAS_STATIC_PAGES } from "@/lib/config/cas-pages";
-import { CANONICAL_JOURNAL_ORDER } from "@/lib/editorial/editorial-board-data";
+import {
+  CANONICAL_JOURNAL_ORDER,
+  resolveCanonicalJournalSlug,
+} from "@/lib/editorial/editorial-board-data";
 
 export const revalidate = 86400;
 
@@ -55,13 +58,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.85,
   }));
 
-  // Dynamic published article routes (strictly scoped to active canonical journals)
+  // Dynamic published issue & article routes (strictly scoped to active canonical journals)
+  let issueRoutes: MetadataRoute.Sitemap = [];
   let articleRoutes: MetadataRoute.Sitemap = [];
   try {
-    const publishedArticles = await prisma.article.findMany({
-      where: {
-        isPublished: true,
-        issue: {
+    const [publishedIssues, publishedArticles] = await Promise.all([
+      prisma.issue.findMany({
+        where: {
+          isPublished: true,
+          articles: { some: { isPublished: true } },
           volume: {
             journal: {
               isActive: true,
@@ -69,8 +74,62 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
             },
           },
         },
-      },
-      select: { slug: true, updatedAt: true, publishedAt: true },
+        select: {
+          id: true,
+          updatedAt: true,
+          publishedAt: true,
+          volume: {
+            select: {
+              journal: { select: { slug: true } },
+            },
+          },
+          articles: {
+            where: { isPublished: true },
+            select: { updatedAt: true, publishedAt: true },
+            orderBy: { updatedAt: "desc" },
+            take: 1,
+          },
+        },
+      }),
+      prisma.article.findMany({
+        where: {
+          isPublished: true,
+          issue: {
+            volume: {
+              journal: {
+                isActive: true,
+                slug: { in: [...CANONICAL_JOURNAL_ORDER] },
+              },
+            },
+          },
+        },
+        select: { slug: true, updatedAt: true, publishedAt: true },
+      }),
+    ]);
+
+    issueRoutes = publishedIssues.map((issue) => {
+      const canonicalSlug = resolveCanonicalJournalSlug(
+        issue.volume.journal.slug,
+      );
+      const latestArticle = issue.articles[0];
+      const candidateDates = [
+        issue.updatedAt,
+        issue.publishedAt,
+        latestArticle?.updatedAt,
+        latestArticle?.publishedAt,
+      ].filter((d): d is Date => d instanceof Date);
+
+      const lastModified =
+        candidateDates.length > 0
+          ? new Date(Math.max(...candidateDates.map((d) => d.getTime())))
+          : new Date();
+
+      return {
+        url: `${baseUrl}/journals/${canonicalSlug}/issues/${issue.id}`,
+        lastModified,
+        changeFrequency: "monthly" as const,
+        priority: 0.85,
+      };
     });
 
     articleRoutes = publishedArticles.map((article) => ({
@@ -83,5 +142,5 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     // DB unreachable fallback
   }
 
-  return [...staticRoutes, ...journalRoutes, ...articleRoutes];
+  return [...staticRoutes, ...journalRoutes, ...issueRoutes, ...articleRoutes];
 }

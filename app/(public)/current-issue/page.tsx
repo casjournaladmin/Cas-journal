@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { JournalNavigation } from "@/components/journal/journal-navigation";
-import { CrawlableArticleDirectory } from "@/components/public/crawlable-article-directory";
+import { CrawlableIssueDirectory } from "@/components/public/crawlable-issue-directory";
 import {
   type ArchiveIssueGroup,
   IssueArchiveExplorer,
@@ -10,8 +10,10 @@ import { Container } from "@/components/ui/container";
 import { publicSubmissionEntryPath } from "@/lib/auth/submission-entry";
 import { prisma } from "@/lib/db/prisma";
 import {
+  CANONICAL_JOURNAL_ORDER,
   getJournalDbSlugs,
   getJournalMetadata,
+  getJournalOrderPriority,
   resolveCanonicalJournalSlug,
 } from "@/lib/editorial/editorial-board-data";
 import { getJournalActivationMap } from "@/lib/editorial/journal-activation";
@@ -38,70 +40,134 @@ export default async function CurrentIssuePage({
   const dbSlugs = canonical ? getJournalDbSlugs(canonical) : null;
   const journalMeta = canonical ? getJournalMetadata(canonical) : null;
 
-  const [publishedArticles, activationMap] = await Promise.all([
-    prisma.article.findMany({
+  const [allActiveJournals, activationMap] = await Promise.all([
+    prisma.journal.findMany({
       where: {
-        isPublished: true,
-        issue: {
-          isClosed: false,
-          ...(dbSlugs
-            ? { volume: { journal: { slug: { in: dbSlugs } } } }
-            : {}),
-        },
+        isActive: true,
+        slug: { in: [...CANONICAL_JOURNAL_ORDER] },
       },
-      orderBy: [
-        { issue: { volume: { year: "desc" } } },
-        { issue: { volume: { number: "desc" } } },
-        { issue: { number: "desc" } },
-        { issueOrder: "asc" },
-        { pageStart: "asc" },
-        { publishedAt: "desc" },
-      ],
-      include: {
-        issue: {
-          include: {
-            volume: {
-              include: {
-                journal: {
-                  select: {
-                    name: true,
-                    slug: true,
-                    shortName: true,
-                    department: { select: { name: true } },
-                  },
-                },
-              },
-            },
-          },
-        },
-        authors: { orderBy: { position: "asc" } },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        shortName: true,
       },
+      orderBy: { name: "asc" },
     }),
     getJournalActivationMap(),
   ]);
 
   const hasActiveJournals = Object.values(activationMap).some(Boolean);
 
-  const issueGroups: ArchiveIssueGroup[] = [];
-  const issueMap = new Map<string, ArchiveIssueGroup>();
+  const targetJournalSlugs = canonical
+    ? [canonical]
+    : (allActiveJournals.length > 0
+        ? allActiveJournals
+            .filter((j) => activationMap[j.slug] !== false)
+            .sort(
+              (a, b) =>
+                getJournalOrderPriority(a.slug) -
+                getJournalOrderPriority(b.slug),
+            )
+            .map((j) => resolveCanonicalJournalSlug(j.slug))
+        : [...CANONICAL_JOURNAL_ORDER]);
 
-  for (const article of publishedArticles) {
-    const issueId = article.issue.id;
-    const resolvedCover = resolvePublicMediaUrl(article.coverImageUrl);
-    let group = issueMap.get(issueId);
-    if (!group) {
-      group = {
-        issue: article.issue,
-        coverImageUrl: resolvedCover,
-        articles: [],
+  // Fetch only the latest published issue per active journal (omitting full abstracts from client props)
+  const latestIssues = await Promise.all(
+    targetJournalSlugs.map((jSlug) =>
+      prisma.issue.findFirst({
+        where: {
+          isPublished: true,
+          volume: {
+            journal: {
+              slug: { in: getJournalDbSlugs(jSlug) },
+            },
+          },
+          articles: { some: { isPublished: true } },
+        },
+        orderBy: [
+          { volume: { year: "desc" } },
+          { volume: { number: "desc" } },
+          { number: "desc" },
+        ],
+        select: {
+          id: true,
+          number: true,
+          isClosed: true,
+          volume: {
+            select: {
+              id: true,
+              number: true,
+              year: true,
+              journal: {
+                select: {
+                  name: true,
+                  slug: true,
+                  shortName: true,
+                  department: { select: { name: true } },
+                },
+              },
+            },
+          },
+          articles: {
+            where: { isPublished: true },
+            orderBy: [
+              { issueOrder: "asc" },
+              { pageStart: "asc" },
+              { publishedAt: "desc" },
+            ],
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              doi: true,
+              pageStart: true,
+              pageEnd: true,
+              issueOrder: true,
+              coverImageUrl: true,
+              authors: {
+                orderBy: { position: "asc" },
+                select: {
+                  id: true,
+                  fullName: true,
+                  position: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ),
+  );
+
+  const issueGroups: ArchiveIssueGroup[] = latestIssues
+    .filter((iss): iss is NonNullable<typeof iss> => Boolean(iss))
+    .map((iss) => {
+      const firstCover = iss.articles.find(
+        (a) => a.coverImageUrl,
+      )?.coverImageUrl;
+
+      return {
+        issue: {
+          id: iss.id,
+          number: iss.number,
+          isClosed: iss.isClosed,
+          volume: iss.volume,
+        },
+        coverImageUrl: resolvePublicMediaUrl(firstCover) ?? null,
+        articleCount: iss.articles.length,
+        articles: iss.articles.map((a) => ({
+          id: a.id,
+          title: a.title,
+          slug: a.slug,
+          doi: a.doi,
+          pageStart: a.pageStart,
+          pageEnd: a.pageEnd,
+          issueOrder: a.issueOrder,
+          authors: a.authors,
+        })),
       };
-      issueMap.set(issueId, group);
-      issueGroups.push(group);
-    } else if (!group.coverImageUrl && resolvedCover) {
-      group.coverImageUrl = resolvedCover;
-    }
-    group.articles.push(article);
-  }
+    });
 
   return (
     <div className="space-y-12 pb-24">
@@ -216,7 +282,7 @@ export default async function CurrentIssuePage({
           ) : (
             <>
               <IssueArchiveExplorer issueGroups={issueGroups} />
-              <CrawlableArticleDirectory issueGroups={issueGroups} />
+              <CrawlableIssueDirectory issueGroups={issueGroups} />
             </>
           )}
         </Container>

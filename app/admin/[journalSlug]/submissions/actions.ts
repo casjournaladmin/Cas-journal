@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { requireJournalWorkspace } from "@/lib/auth/workspace-context";
+import { invalidateArticlePublicCaches } from "@/lib/editorial/cache-invalidation";
 import {
   assignReviewer,
   beginInitialAssessment,
@@ -566,7 +567,7 @@ export async function publishArticleAction(
     const issueOrderRaw = String(formData.get("issueOrder") ?? "").trim();
     const issueOrder = issueOrderRaw ? parseInt(issueOrderRaw, 10) : undefined;
 
-    await publishArticle({
+    const publishedArticle = await publishArticle({
       adminId: user.id,
       journalId: journal.id,
       submissionId,
@@ -581,11 +582,19 @@ export async function publishArticleAction(
     });
 
     refresh(journalSlug, submissionId);
-    revalidatePath("/");
-    revalidatePath("/current-issue");
-    revalidatePath("/archives");
-    revalidatePath("/admin/articles");
-    revalidatePath("/sitemap.xml");
+    if (publishedArticle?.slug) {
+      invalidateArticlePublicCaches({
+        slug: publishedArticle.slug,
+        journalSlug,
+        issueId: publishedArticle.issueId,
+      });
+    } else {
+      revalidatePath("/");
+      revalidatePath("/current-issue");
+      revalidatePath("/archives");
+      revalidatePath("/admin/articles");
+      revalidatePath("/sitemap.xml");
+    }
   } catch (error) {
     const storage = getStorageAdapter();
     if (productionObjectPath) {

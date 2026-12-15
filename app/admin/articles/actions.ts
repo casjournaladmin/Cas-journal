@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { requireApplicationArea } from "@/lib/auth/authorization";
 import { hasJournalRole, isSuperAdmin } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
+import { invalidateArticlePublicCaches } from "@/lib/editorial/cache-invalidation";
 import {
   deleteArticle,
   publishArticle as setArticlePublishedStatus,
@@ -313,8 +314,10 @@ export async function createDirectLegacyArticleAction(
     };
   }
 
+  let createdArticleSlug: string | null = null;
+  let createdIssueId: string | undefined;
   try {
-    await publishDirectLegacyArticle({
+    const createdArticle = await publishDirectLegacyArticle({
       adminId: user.id,
       journalSlug,
       title,
@@ -338,6 +341,8 @@ export async function createDirectLegacyArticleAction(
       },
       authors,
     });
+    createdArticleSlug = createdArticle.slug;
+    createdIssueId = createdArticle.issueId;
   } catch (err: unknown) {
     let message = "Failed to publish legacy manuscript. Please try again.";
     let isRecoverableConflict = false;
@@ -387,11 +392,19 @@ export async function createDirectLegacyArticleAction(
     return { error: message };
   }
 
-  revalidatePath("/admin/articles");
-  revalidatePath("/");
-  revalidatePath("/current-issue");
-  revalidatePath("/archives");
-  revalidatePath("/sitemap.xml");
+  if (createdArticleSlug) {
+    invalidateArticlePublicCaches({
+      slug: createdArticleSlug,
+      journalSlug,
+      issueId: createdIssueId,
+    });
+  } else {
+    revalidatePath("/admin/articles");
+    revalidatePath("/");
+    revalidatePath("/current-issue");
+    revalidatePath("/archives");
+    revalidatePath("/sitemap.xml");
+  }
 
   return { redirectTo: "/admin/articles?success=published" };
 }
@@ -402,26 +415,66 @@ export async function toggleArticlePublicationAction(
 ) {
   const user = await requireApplicationArea("admin");
   const journalIds = manageableJournalIds(user);
+  const article = await prisma.article.findUnique({
+    where: { id: articleId },
+    select: {
+      slug: true,
+      issueId: true,
+      issue: {
+        select: { volume: { select: { journal: { select: { slug: true } } } } },
+      },
+    },
+  });
+
   if (currentlyPublished) {
     assertChanged(await unpublishArticle(articleId, journalIds));
   } else {
     assertChanged(await setArticlePublishedStatus(articleId, journalIds));
   }
-  revalidatePath("/admin/articles");
-  revalidatePath("/");
-  revalidatePath("/current-issue");
-  revalidatePath("/archives");
-  revalidatePath("/sitemap.xml");
+
+  if (article) {
+    invalidateArticlePublicCaches({
+      slug: article.slug,
+      journalSlug: article.issue?.volume?.journal?.slug,
+      issueId: article.issueId,
+    });
+  } else {
+    revalidatePath("/admin/articles");
+    revalidatePath("/");
+    revalidatePath("/current-issue");
+    revalidatePath("/archives");
+    revalidatePath("/sitemap.xml");
+  }
 }
 
 export async function deleteArticleAction(articleId: string) {
   const user = await requireApplicationArea("admin");
+  const article = await prisma.article.findUnique({
+    where: { id: articleId },
+    select: {
+      slug: true,
+      issueId: true,
+      issue: {
+        select: { volume: { select: { journal: { select: { slug: true } } } } },
+      },
+    },
+  });
+
   await deleteArticle(articleId, manageableJournalIds(user));
-  revalidatePath("/admin/articles");
-  revalidatePath("/");
-  revalidatePath("/current-issue");
-  revalidatePath("/archives");
-  revalidatePath("/sitemap.xml");
+
+  if (article) {
+    invalidateArticlePublicCaches({
+      slug: article.slug,
+      journalSlug: article.issue?.volume?.journal?.slug,
+      issueId: article.issueId,
+    });
+  } else {
+    revalidatePath("/admin/articles");
+    revalidatePath("/");
+    revalidatePath("/current-issue");
+    revalidatePath("/archives");
+    revalidatePath("/sitemap.xml");
+  }
 }
 
 export async function closeIssueAdminAction(issueId: string) {
@@ -719,6 +772,7 @@ export async function updateArticleAction(
   }
 
   let updatedArticleSlug = existingArticle.slug;
+  let updatedIssueId = existingArticle.issueId;
   const journalIds = manageableJournalIds(user);
 
   try {
@@ -750,6 +804,7 @@ export async function updateArticleAction(
       authors,
     });
     updatedArticleSlug = updated.slug;
+    updatedIssueId = updated.issueId;
   } catch (err: unknown) {
     const uploadedPaths = [pdfPath, coverImagePath].filter(Boolean);
     if (uploadedPaths.length > 0) {
@@ -781,14 +836,20 @@ export async function updateArticleAction(
     return { error: message };
   }
 
-  revalidatePath("/admin/articles");
+  invalidateArticlePublicCaches({
+    slug: updatedArticleSlug,
+    previousSlug:
+      existingArticle.slug !== updatedArticleSlug
+        ? existingArticle.slug
+        : undefined,
+    journalSlug: journal.slug,
+    issueId: updatedIssueId,
+    previousIssueId:
+      existingArticle.issueId !== updatedIssueId
+        ? existingArticle.issueId
+        : undefined,
+  });
   revalidatePath(`/admin/articles/${articleId}/edit`);
-  revalidatePath(`/articles/${updatedArticleSlug}`);
-  revalidatePath(`/journals/${journal.slug}`);
-  revalidatePath("/");
-  revalidatePath("/current-issue");
-  revalidatePath("/archives");
-  revalidatePath("/sitemap.xml");
 
   return { redirectTo: "/admin/articles?success=updated" };
 }
